@@ -135,6 +135,12 @@ def test_delete_finds_a_file_written_under_another_case(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == [".lock"]
 
 
+def test_export_finds_a_file_written_under_another_case(tmp_path):
+    # Export uses the same owner match as delete, so it never misses what delete would remove.
+    (tmp_path / "U1.jsonl").write_bytes(b'{"a": 1}\n')
+    assert export_user("u1", tmp_path, coach_directory=tmp_path / "coach") == b'{"a": 1}\n'
+
+
 def test_user_key_is_the_one_place_ids_are_lowercased():
     assert telemetry_store.user_key("AbC_-9") == "abc_-9"
     with pytest.raises(ValueError):

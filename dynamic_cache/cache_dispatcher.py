@@ -170,6 +170,13 @@ class Entry(NamedTuple):
 
 
 PROCEDURAL = "procedural"
+LLM_SOURCE = "llm"  # LLM variant ids are `{schema}-llm-{hash}` (llm_worker.variant_id)
+
+
+def scored(task_id: str) -> bool:
+    """Whether a task's trials may move ability: LLM variants carry zero weight until a
+    calibration gate admits them (none exists yet), so their trials are stored but never scored."""
+    return f"-{LLM_SOURCE}-" not in task_id
 
 
 class Served(NamedTuple):
@@ -278,7 +285,7 @@ def trials_by_schema(lines: list[str]) -> dict[str, list[Trial]]:
         try:
             e = json.loads(line)
             schema = schema_of(e["task_id"])
-            if schema is None or not isinstance(e["error_flag"], bool):
+            if schema is None or not scored(e["task_id"]) or not isinstance(e["error_flag"], bool):
                 continue
             meta = e.get("trial_meta") or {}
             key = (
@@ -1008,8 +1015,8 @@ class Dispatcher:
             try:
                 path.unlink()
                 return 1
-            except (FileNotFoundError, PermissionError):
-                return 0
+            except FileNotFoundError:
+                return 0  # a PermissionError propagates: the privacy delete must fail loudly, not report success
         with self._held(key):
             with self._lock:
                 st = self._users.pop(key, None)
@@ -1020,10 +1027,7 @@ class Dispatcher:
             if isinstance(self.trials, TelemetryTrials):
                 self.trials.forget(key)
             with self._io_lock:
-                try:
-                    path.with_suffix(".json.tmp").unlink(missing_ok=True)  # a write cut short
-                except PermissionError:
-                    pass
+                path.with_suffix(".json.tmp").unlink(missing_ok=True)  # a write cut short
                 for _ in range(5):
                     try:
                         path.unlink()
@@ -1035,7 +1039,7 @@ class Dispatcher:
                 try:
                     path.unlink()
                     return 1
-                except (FileNotFoundError, PermissionError):
+                except FileNotFoundError:
                     return 0
         return 1
 

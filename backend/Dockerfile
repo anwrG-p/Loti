@@ -13,6 +13,7 @@ COPY dynamic_cache/requirements.txt dynamic_cache/
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY ai_coach/ ai_coach/
+COPY assessment_engine/ assessment_engine/
 COPY brain_twin_jepa/ brain_twin_jepa/
 COPY clustering_engine/ clustering_engine/
 COPY dynamic_cache/ dynamic_cache/

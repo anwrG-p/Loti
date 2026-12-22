@@ -284,6 +284,28 @@ def test_the_rule_steps_only_on_trials_it_has_not_counted(make, tmp_path):
     assert d._users["u1"].schemas["stroop"]["theta"] == pytest.approx((b + 2.5) / 5)
 
 
+def llm_events(schema: str, errors: list[bool], session: str = "llm1"):
+    return [line.replace(f"{schema}-7-abcdef0123", f"{schema}-llm-0123456789abcdef") for line in events(schema, errors, session)]
+
+
+def test_llm_trials_never_move_the_staircase(make, tmp_path):
+    """LLM variants carry zero weight on ability until a calibration gate admits them."""
+    later = "2026-10-31T11:00:00+00:00"
+    source = telemetry(tmp_path, llm_events("matrix", [True] * 10))
+    d = make(trials=source)
+    d.next_task("u1", schema_type="matrix")
+    start = d._users["u1"].schemas["matrix"]["theta"]
+    d.next_task("u1", schema_type="matrix")  # ten LLM errors: no step
+    assert d._users["u1"].schemas["matrix"]["theta"] == start
+    telemetry(tmp_path, events("matrix", [True] * 9, session="s2", received_at=later), llm_events("matrix", [True] * 20, "llm2"))
+    d.next_task("u1", schema_type="matrix")  # nine procedural errors plus LLM errors: no step
+    assert d._users["u1"].schemas["matrix"]["theta"] == start
+    telemetry(tmp_path, events("matrix", [True], session="s3", received_at=later))
+    d.next_task("u1", schema_type="matrix")  # the tenth procedural error: exactly one step down
+    assert d._users["u1"].schemas["matrix"]["theta"] < start
+    assert cd.trials_by_schema(llm_events("matrix", [True] * 5)) == {}
+
+
 def test_perfect_play_walks_up_to_harder_levels_and_stays_bounded(make, tmp_path):
     d = make(trials=telemetry(tmp_path))
     levels = []
@@ -916,6 +938,26 @@ def test_forget_drops_memory_and_file(make, tmp_path):
     d.next_task("u1", schema_type="matrix")  # a fresh user: the seen filter is gone too
 
 
+def test_forget_raises_when_the_registry_file_cannot_be_removed(make, tmp_path, monkeypatch):
+    # A locked file must fail the privacy delete (503 upstream), never report success.
+    d = make(clock=Clock(), seed_source=lambda: 7)
+    d.next_task("u1", schema_type="matrix", session_id="s1")
+    d.flush()
+    real_unlink = Path.unlink
+
+    def locked(self, missing_ok=False):
+        if self.name == "u1.json":
+            raise PermissionError("locked")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    monkeypatch.setattr(cd.time, "sleep", lambda s: None)
+    with pytest.raises(PermissionError):
+        d.forget("u1")
+    with pytest.raises(PermissionError):
+        d.forget("u1", tmp_path / "registry")
+
+
 def test_forget_and_export_with_a_directory_touch_only_that_directory(make, tmp_path):
     d = make()
     d.next_task("u1", session_id="s1")
@@ -1374,3 +1416,12 @@ def test_p99_under_10_ms_with_users_in_step(make):
     p99 = percentile(timings, 0.99)
     print(f"\nusers in step, 100 calls/s: p50 {percentile(timings, 0.5) * 1e3:.3f} ms, p99 {p99 * 1e3:.3f} ms")
     assert p99 < P99_BUDGET_S, f"p99 {p99 * 1e3:.2f} ms over the {P99_BUDGET_S * 1e3:g} ms budget"
+
+
+def test_the_llm_id_format_is_excluded_by_both_scoring_paths():
+    # The two filters are linked by a comment only; this ties them to the id the worker really writes.
+    from brain_twin_jepa.features import LLM_MARK
+    from dynamic_cache.llm_worker import variant_id
+
+    task_id, _ = variant_id("matrix", {"cells": [], "options": [], "answer": 0})
+    assert not cd.scored(task_id) and LLM_MARK in task_id

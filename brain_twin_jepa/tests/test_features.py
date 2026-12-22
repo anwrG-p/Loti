@@ -134,6 +134,15 @@ def test_r16_parity_is_scored_on_the_symbol_stream():
     assert scores["OSPAN"]["score"] == pytest.approx(100 * d_prime(3, 4, 0, 4) / 4)
 
 
+def test_llm_variant_events_are_never_scored():
+    # Same trials, procedural ids score; LLM-variant ids (stored, zero weight until gated) do not.
+    trials = [(i, "target" if i % 2 == 0 else "standard") for i in range(8)]
+    procedural = [_nb(i, "parity", "symbol", t, task="n_back-7-abc") for i, t in trials]
+    llm = [_nb(i, "parity", "symbol", t, task="n_back-llm-0123456789abcdef") for i, t in trials]
+    assert "OSPAN" in task_scores(procedural)
+    assert task_scores(llm) == {}
+
+
 def test_r16_offrule_press_on_a_target_is_a_miss_not_a_false_alarm():
     # Trial 1 is a target whose rule event is wrong because the off-rule key was pressed.
     events = [

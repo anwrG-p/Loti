@@ -4,8 +4,10 @@
 !backend/requirements.txt
 !backend/app
 !ai_coach
+!assessment_engine
 !brain_twin_jepa
 !clustering_engine
 !dynamic_cache
+!data/synthetic
 **/__pycache__
 **/tests

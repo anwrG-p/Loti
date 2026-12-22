@@ -88,10 +88,11 @@ OFFLINE_ANOMALY_REPLY = (
     + BUBBLE_SEPARATOR
     + "Feeling rushed or distracted right now?"
 )
+# Fires on the user's own words, not on a measured plateau, so it claims neither a flatline nor a switch.
 OFFLINE_STAGNATION_REPLY = (
-    "Your performance has flatlined lately."
+    "Plateaus are a normal part of practice."
     + BUBBLE_SEPARATOR
-    + "We switched formats to spark new focus."
+    + "Mixing in a different exercise can help."
     + BUBBLE_SEPARATOR
     + "Try testing a brand new strategy."
 )

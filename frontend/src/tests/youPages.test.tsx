@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
@@ -154,7 +154,7 @@ describe('Privacy (/privacy)', () => {
     expect(useSessionStore.getState().sessions).toHaveLength(1)
   })
 
-  it('confirming runs the purge: tracker queue, consent, sessions, goals, profile', () => {
+  it('confirming runs the purge: tracker queue, consent, sessions, goals, profile', async () => {
     useAppStore.getState().loginUser({ preferredName: 'Mazen', email: 'm@example.com', focusGoal: 'x' })
     useSessionStore.getState().addSession(SESSION)
     useGoalsStore.getState().setGoal('focus', 10)
@@ -172,7 +172,7 @@ describe('Privacy (/privacy)', () => {
     expect(useAppStore.getState().isAuthenticated).toBe(false)
     expect(tracker.getStatus().consent).toBe('pending')
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByRole('status')).toHaveTextContent('Deleted from this device.')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Deleted from this device.'))
     expect(screen.getByTestId('consent-line')).toHaveTextContent('Not chosen yet')
   })
 

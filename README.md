@@ -6,12 +6,11 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi)](backend/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c?logo=pytorch)](brain_twin_jepa/)
 [![WCAG](https://img.shields.io/badge/WCAG-2.1_AAA-success)](docs/design/DESIGN.md)
-[![Privacy](https://img.shields.io/badge/Privacy-GDPR_%26_EU_AI_Act_Ready-informational)](docs/adr/0002-no-server-side-emotion-inference.md)
-[![Tests Passing](https://img.shields.io/badge/Tests-3%2C100%2B_Passing-brightgreen)](#testing--quality-assurance)
+[![Privacy](https://img.shields.io/badge/Privacy-by_design-informational)](docs/adr/0002-no-server-side-emotion-inference.md)
 
-Loti is a calm, privacy-first, open-source cognitive assessment platform and digital brain twin that enables users to train, track, and reflect on their mental fitness without medical claims or clinical jargon. Built on validated neuropsychological paradigms (such as oMST, UFOV, Stroop, Flanker, Stop Signal, and CANTAB PAL), the platform delivers 11 gamified exercises that map into five core skills—Focus & Strategy, Mental Agility, Impulse Control, Deep Memory, and Visual Radar—driven by an adaptive procedural task generator that dynamically calibrates difficulty using an 85% success-rate rule.
+Loti is a calm, privacy-first, open-source cognitive assessment platform and digital brain twin that enables users to train, track, and reflect on their mental fitness without medical claims or clinical jargon. Built on validated neuropsychological paradigms (such as oMST, UFOV, Stroop, Flanker, Stop Signal, and CANTAB PAL), the platform delivers 11 gamified exercises that map into five core skills—Focus & Strategy, Mental Agility, Impulse Control, Deep Memory, and Visual Radar—driven by an adaptive procedural task generator whose difficulty follows an 85% success-rate staircase.
 
-Users are guided through their training by **Loti**, an explainable, non-clinical AI axolotl coach equipped with a 4-tier defense-in-depth safety hierarchy and transparent adaptation reasoning, alongside **Momo**, a dolphin companion who celebrates milestones and supports opt-in mood reflection. Under the hood, an in-process state bus connects performance telemetry to bounded dynamic practice style archetypes (GMM) with Schmitt-trigger hysteresis and a Soft-Anchored Temporal Joint-Embedding Predictive Architecture (SAT-JEPA) digital brain twin for longitudinal session forecasting, all while upholding strict privacy principles through anonymous device identifiers, client-side scoring, full data export/deletion controls, and automated 30-day data retention.
+Users are guided through their training by **Loti**, an explainable, non-clinical AI axolotl coach equipped with a 4-tier defense-in-depth safety hierarchy and transparent adaptation reasoning, alongside **Momo**, a dolphin companion who celebrates milestones and supports opt-in mood reflection. Under the hood, an in-process state bus connects performance telemetry to bounded dynamic practice style archetypes (GMM) with Schmitt-trigger hysteresis and a Soft-Anchored Temporal Joint-Embedding Predictive Architecture (SAT-JEPA) digital brain twin for longitudinal session forecasting, all while upholding strict privacy principles through anonymous device identifiers, client-side scoring, full data export/deletion controls, and a 30-day data retention sweep.
 
 In accordance with spec U5, **Loti is strictly for personal training and self-reflection, not a medical or diagnostic tool** ("we don't measure your brain"; no clinical claims or brain-region names are surfaced to users).
 
@@ -28,13 +27,13 @@ Loti was engineered from the ground up as a production-grade, uncertainty-aware 
 - **Explainable & Safe AI Coach:** Loti the Axolotl provides natural-language guidance with multi-turn context and zero clinical diagnostic jargon.
 - **Adaptive Learning & Analytics Dashboard:** Dynamic task adaptation, 5-spoke uncertainty radar, progress curves, session fatigue heatmaps, and weekly goal tracking.
 - **AI Collaboration Score ($0–100$):** Documented 5-dimension weighted formula measuring how constructively users interact with the AI guide.
-- **Privacy & Data Sovereignty:** Anonymous device IDs (Spec R13), atomic erasure under striped file locks, one-click JSONL export, and automated daily 30-day retention sweeps.
+- **Privacy & Data Sovereignty:** Anonymous device IDs (Spec R13), erasure under a per-store file lock, one-click JSONL export, and a 30-day retention sweep (a CLI to schedule daily; see `scripts/README.md`).
 
 ### 2. Applied Machine Learning & Digital Twin
 - **SAT-JEPA Leaky Integrator Architecture:** Context MLP ($f_\theta$), EMA target encoder ($f_{\bar{\theta}}, \tau=0.996$), learned temporal integrator leak ($a$), and soft-anchor regularizer to eliminate representation collapse (`brain_twin_jepa/`).
 - **Bounded Dynamic Archetypes (GMM):** Automatic model selection ($k^* \ge 2$) minimizing Bayesian Information Criterion (BIC) subject to a 5% cluster mass gate, clustering behaviors into non-stigmatizing procedural archetypes (`clustering_engine/`).
 - **Schmitt-Trigger Hysteresis Gating:** $\Delta_{\text{hyst}} = 0.15, N_{\text{confirm}} = 3$ consecutive frames to eliminate boundary-chattering oscillation across neighboring archetypes.
-- **Calibrated Conformal Forecasting:** Soft-anchored longitudinal session predictions with split-conformal prediction intervals operating in shadow mode to prevent deceptive certainty.
+- **Conformal Forecasting (shadow mode, not validated):** Soft-anchored longitudinal session predictions with split-conformal prediction intervals. The twin trains on synthetic users only and is never shown as validated; its coverage test is not yet reliable.
 
 ### 3. Psychometric Rigor & Production Engineering
 - **Algorithmic Mitigation of 7 Real-World Measurement Biases:** Sub-second hardware display timestamping (`shown_ms`), chance floor corrections ($p_0$), tab-hidden auto-pause, colorblind-safe palettes, Chelune RCI practice-effect gating ($RCI \ge 1.96$), and EZ-diffusion drift modeling ($DDM\_Caution$).
@@ -42,7 +41,7 @@ Loti was engineered from the ground up as a production-grade, uncertainty-aware 
 - **Procedural Algorithmic Task Generation & Solvers:** 11 procedural generators paired with mathematical solvers proving single-solution validity, sub-millisecond hot-pool dispatching, and TimedBloom deduplication (`dynamic_cache/`).
 - **Dimensionality Stress-Testing Tool (`?judge=1`):** Real-time dimension switching across 3, 6, 7, 8, and 10 dimensions (`FULL_DIMENSION_POOL`), demonstrating cross-framework generalisation.
 - **Inclusive Design System:** 100% WCAG 2.1 AAA contrast compliance, screen-reader roving tabindex grids, and anti-burnout weekly goal pacing (3 sessions/week + 1 skip).
-- **Extreme Reliability Suite:** 3,100+ passing automated tests and resilient offline-first mock fallback mode.
+- **Test Suite:** Python and frontend suites (`pytest -q`, `npm run qa:checks`) and an offline-first mock fallback mode.
 
 ---
 
@@ -75,13 +74,13 @@ The AI Collaboration Score ($S_{\text{collab}} \in [0, 100]$) evaluates how cons
 
 $$S_{\text{collab}} = \sum_{i=1}^5 w_i(s_t) \cdot V_i, \quad \text{where} \quad \sum_{i=1}^5 w_i = 1.0$$
 
-- **Clarification ($V_1$, Weight: $20\%$):** Proactivity in asking for rule clarifications, task strategies, or conceptual explanations.
-- **Critical Verification ($V_2$, Weight: $25\%$):** Active scrutiny of AI coaching advice, demanding underlying reasoning, and self-testing.
-- **Iteration ($V_3$, Weight: $20\%$):** Willingness to follow up on recommendations and engage in multi-turn strategy refinement.
-- **Autonomy ($V_4$, Weight: $20\%$):** Independent problem-solving initiative prior to requesting hints.
-- **Responsible Use ($V_5$, Weight: $15\%$):** Recognizing non-clinical system scope and demonstrating healthy digital training habits.
+- **Clarification ($V_1$):** Proactivity in asking for rule clarifications, task strategies, or conceptual explanations.
+- **Critical Verification ($V_2$):** Active scrutiny of AI coaching advice, demanding underlying reasoning, and self-testing.
+- **Iteration ($V_3$):** Willingness to follow up on recommendations and engage in multi-turn strategy refinement.
+- **Autonomy ($V_4$):** Independent problem-solving initiative prior to requesting hints.
+- **Responsible Use ($V_5$):** Recognizing non-clinical system scope and demonstrating healthy digital training habits.
 
-Weights dynamically tune to the user's active GMM practice tier (Explorer, Practitioner, Strategist) while enforcing a 10-turn minimum threshold to prevent small-sample distortion.
+The weights $w_i$ depend on the user's active GMM practice tier (the table is in `ai_coach/collaboration_scorer.py`) (Explorer, Practitioner, Strategist) while enforcing a 10-turn minimum threshold to prevent small-sample distortion.
 
 ---
 

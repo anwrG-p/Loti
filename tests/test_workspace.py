@@ -1,6 +1,7 @@
 """The Python workspace: one root requirements file and one pytest run cover every package."""
 
 import configparser
+import re
 import importlib
 from pathlib import Path
 
@@ -38,3 +39,10 @@ def test_one_api_server():
     assert (ROOT / "backend" / "app" / "main.py").is_file()
     assert not (ROOT / "assessment_engine" / "api" / "main.py").exists()
     assert not (ROOT / "dashboard_ui").exists()
+
+
+def test_no_user_ids_committed_in_scripts():
+    # Anonymous user ids are UUIDs: a script holding one would publish a real user's handle.
+    uuid = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+    hits = [p.name for p in (ROOT / "scripts").rglob("*") if p.is_file() and p.suffix in {".py", ".mjs", ".ps1", ".md"} and uuid.search(p.read_text(encoding="utf-8", errors="ignore"))]
+    assert hits == []

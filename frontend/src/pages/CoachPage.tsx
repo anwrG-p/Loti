@@ -126,11 +126,7 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
     if (!trimmed || sending) return
 
     stopVoice()
-
-    if (!coachConsent) {
-      grantConsent()
-    }
-
+    // No consent grant here: without "Enable AI replies" the brain answers locally, never over the network.
     setInput('')
     setSending(true)
     setTalking(true)

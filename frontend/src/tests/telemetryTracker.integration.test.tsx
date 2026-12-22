@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppShell } from '../components/layout/AppShell'
@@ -145,7 +145,7 @@ describe('UI telemetry goes through the Tracker', () => {
     expect(reset).toHaveBeenCalledOnce()
   })
 
-  it('confirming the privacy purge clears the tracker queue and says so', () => {
+  it('confirming the privacy purge clears the tracker queue and says so', async () => {
     const clear = vi.spyOn(tracker, 'clear').mockReturnValue(3)
     render(
       <MemoryRouter>
@@ -154,7 +154,7 @@ describe('UI telemetry goes through the Tracker', () => {
     )
     deleteMyData()
     expect(clear).toHaveBeenCalledOnce()
-    expect(screen.getByRole('status')).toHaveTextContent('Deleted from this device.')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Deleted from this device.'))
   })
 
   it('the privacy purge forgets the anonymous id, so later telemetry is not linked to it', () => {

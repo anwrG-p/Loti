@@ -69,12 +69,12 @@ def ingest(body: TelemetryEvent | Batch) -> dict[str, int]:
     events = body if isinstance(body, list) else [body]
     event_dicts = [e.model_dump(mode="json") for e in events]
     for ed in event_dicts:
-        if not ed.get("anomaly_flag"):
-            detector_result = detect_button_masher(ed)
-            if detector_result.is_anomaly:
-                ed["anomaly_flag"] = detector_result.anomaly_type
-                ed["uncertainty_weight"] = detector_result.uncertainty_multiplier if hasattr(detector_result, "uncertainty_multiplier") else detector_result.uncertainty_weight
-                ed["confidence_score"] = detector_result.confidence_score
+        # The server's detector decides these, always: a client could otherwise clear its own
+        # anomaly flag or down-weight honest trials. Whatever the client sent is overwritten.
+        r = detect_button_masher(ed)
+        ed["anomaly_flag"] = r.anomaly_type if r.is_anomaly else None
+        ed["uncertainty_weight"] = r.uncertainty_weight if r.is_anomaly else 1.0
+        ed["confidence_score"] = r.confidence_score if r.is_anomaly else 1.0
     try:
         accepted = append_events(event_dicts)
     except LockTimeout:

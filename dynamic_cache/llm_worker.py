@@ -72,7 +72,7 @@ from ai_coach.llm_openrouter import OpenRouterRunner
 from ai_coach.safety_guardrails import BANNED_RULES, lint_text
 
 from .bloom import DAY_S, TTL_DAYS
-from .cache_dispatcher import ARCHETYPE_OPTIONS, NEUTRAL, Dispatcher, Entry, theta_level
+from .cache_dispatcher import ARCHETYPE_OPTIONS, LLM_SOURCE, NEUTRAL, Dispatcher, Entry, theta_level
 from .generators import DIMENSION_OF, TASK_ID_RE, generate, schema_problems, validate_payload
 from .generators._common import canonical_json
 from .generators.relational import BLOCKED as RELATIONAL_BLOCKED
@@ -82,7 +82,6 @@ from .generators.validate import load_schema
 
 log = logging.getLogger(__name__)
 
-LLM_SOURCE = "llm"
 # The schemas the LLM writes for. Relational and Stroop carry visible text; matrix items are small
 # puzzles the rule solver checks. The others (n_back, mental_rotation, tower, ufov, mst) are
 # geometry or timing grids where an LLM adds nothing the procedural generator lacks.

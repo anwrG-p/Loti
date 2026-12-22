@@ -1,9 +1,9 @@
 # Loti: An Uncertainty-Aware, Privacy-Preserving Cognitive Assessment Architecture and Digital Twin
 
 **Authors:** AI4Brain Research & Development Team  
-**Release Version:** 1.0.0 (Production Verified)  
+**Release Version:** 1.0.0 (research prototype)  
 **System Repository:** [Loti Open Source](https://github.com/anwrG-p/Loti)  
-**Verification Status:** 3,100+ Automated Tests Passing (Frontend QA Green + Backend Pytest Green)  
+**Verification Status:** see the test suites (`pytest -q`, `npm run qa:checks`); counts change with every release  
 
 ---
 
@@ -50,7 +50,7 @@ Traditional computerized cognitive testing subjects individuals to anxiety-induc
                                     ▼
                     ┌───────────────────────────────┐
                     │    4. IMPROVE                 │
-                    │  85% Rule IRT Staircasing     │
+                    │  85% Rule Staircase           │
                     │  Dynamic Task Cache & Pools   │
                     │  Interactive Visual Dashboard │
                     └───────────────┬───────────────┘
@@ -159,14 +159,14 @@ x_{t+1} (Next Session)    ──────► [ Target Encoder f_θ̄ ] ──
                                        (EMA Updated, τ=0.996)
 ```
 
-1. **Context Encoder ($f_\theta$):** Multi-Layer Perceptron (MLP) with LayerNorm and GELU activations mapping raw 14-dimensional session features $x_t$ into latent space $s_t \in \mathbb{R}^{32}$.
+1. **Context Encoder ($f_\theta$):** Multi-Layer Perceptron (MLP) with GELU activations mapping 13-dimensional session features $x_t$ (5 pillar scores, 5 coverages, gap, time-of-day sine and cosine) into latent space $s_t \in \mathbb{R}^{16}$.
 2. **Exponential Moving Average (EMA) Target Encoder ($f_{\bar{\theta}}$):** Weights are updated via momentum to provide a stable regression target:
    $$\bar{\theta}_t = \tau \bar{\theta}_{t-1} + (1 - \tau) \theta_t, \quad \tau = 0.996$$
 3. **Learned Leaky Temporal Integrator:** Human cognitive adaptation exhibits temporal inertia. State memory evolves as:
    $$\bar{s}_t = a \odot \bar{s}_{t-1} + (1 - a) \odot e_t, \quad a = \sigma(\mathbf{w}_a)$$
 4. **Soft-Anchor Regularizer:** Prevents representation collapse to trivial constant representations without requiring contrastive negative pairs:
    $$\mathcal{L}_{\text{anchor}} = \frac{1}{d} \sum_{j=1}^d \max(0, \gamma - \text{Var}(s_{:, j}))$$
-5. **Conformal Uncertainty Prediction:** Forward projections provide calibrated split-conformal interval estimates:
+5. **Conformal Uncertainty Prediction:** Forward projections carry split-conformal interval estimates (shadow mode only; coverage is not yet reliably at nominal, so they are not presented as calibrated):
    $$\hat{y}_{t+h} \pm q_{1-\alpha} \cdot \sqrt{\text{Var}_h}, \quad \text{Var}_h = a + b \cdot h$$
 
 ---
@@ -208,7 +208,7 @@ The `dynamic_cache/` service eliminates repetitive gameplay through algorithmic 
 1. **Algorithmic Solvers:** Every procedurally generated task is validated by an internal solver prior to caching, guaranteeing that every presented problem has **exactly one valid solution**.
 2. **TimedBloom Deduplication (`bloom.py`):** High-speed probabilistic Bloom filter preventing recently encountered problem configurations from being re-served to the same user.
 3. **Hot-Pool Dispatching:** Pre-warmed priority queues indexed by difficulty step ($1–10$) deliver tasks in $<10\text{ ms}$ at p99.
-4. **Adaptive Difficulty Staircasing (The 85% Rule):** Grounded in learning theory (Wilson et al., 2019), difficulty adjusts along calibrated Item Response Theory (IRT) staircases to target an optimal $85\%$ challenge-to-skill ratio.
+4. **Adaptive Difficulty Staircasing (The 85% Rule):** Grounded in learning theory (Wilson et al., 2019), a per-user, per-exercise staircase steps difficulty toward about $85\%$ accuracy. It maps the difficulty level linearly onto an IRT-style scale, but no item parameters are fitted yet (calibration pending).
 
 ---
 
@@ -256,11 +256,10 @@ $$S_{\text{collab}} = \sum_{i=1}^5 w_i \cdot V_i, \quad \sum_{i=1}^5 w_i = 1.0$$
 | Metric | Target / Benchmark | Achieved Result | Verification Method |
 | :--- | :--- | :--- | :--- |
 | **Hot Pool Task Latency** | $<10\text{ ms}$ p99 | **$0.48\text{ ms}$ p50 / $8.9\text{ ms}$ p99** | Asynchronous load generator (900 calls/s wave) |
-| **Automated Test Coverage** | $>2,000$ tests | **3,100+ automated tests** | Vitest (1,460+ tests) + Pytest (1,650+ tests) |
 | **WCAG Contrast Compliance** | WCAG 2.1 AA | **100% WCAG 2.1 AAA** | Automated `check:contrast` script (128 token pairs) |
 | **UI Accessibility (a11y)** | 0 axe violations | **0 automated violations** | `@axe-core/playwright` end-to-end audit |
 | **Dimensionality Generalisation**| 5 dimensions | **3, 6, 7, 8, and 10 dimensions** | Real-time `FULL_DIMENSION_POOL` dynamic switcher |
-| **Privacy & Data Rights** | GDPR compliance | **100% Art 17 / Art 20** | Atomic JSONL export, erasure, 30-day retention |
+| **Privacy & Data Rights** | Export and erasure | **Export, erasure, 30-day retention CLI** | JSONL export and delete endpoints; no legal compliance claim |
 
 ---
 

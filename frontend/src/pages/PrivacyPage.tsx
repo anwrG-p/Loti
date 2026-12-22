@@ -31,12 +31,12 @@ export default function PrivacyPage() {
   const { consent, coachConsent } = useSyncExternalStore(subscribeTracker, currentStatus)
   const [choosing, setChoosing] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const [deleted, setDeleted] = useState(false)
+  const [deleted, setDeleted] = useState<'' | 'done' | 'failed'>('')
 
   const choose = (choice: ConsentChoice) => {
     tracker.choose(choice)
     setChoosing(false)
-    setDeleted(false)
+    setDeleted('')
   }
 
   return (
@@ -84,18 +84,19 @@ export default function PrivacyPage() {
           </button>
         </div>
         <p role="status" className="text-sm text-ink">
-          {deleted ? 'Deleted from this device.' : ''}
+          {deleted === 'done' ? 'Deleted from this device.' : ''}
+          {deleted === 'failed' ? 'Your data was not deleted. Please try again.' : ''}
         </p>
       </div>
 
       {confirming && (
         <ConfirmDelete
           onCancel={() => setConfirming(false)}
-          onConfirm={() => {
-            void deleteMyData()
+          onConfirm={async () => {
             setConfirming(false)
-            setChoosing(false)
-            setDeleted(true)
+            const ok = await deleteMyData()
+            if (ok) setChoosing(false)
+            setDeleted(ok ? 'done' : 'failed')
           }}
         />
       )}

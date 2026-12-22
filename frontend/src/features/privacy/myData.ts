@@ -103,14 +103,17 @@ export async function downloadServerData(userId = getUserId()): Promise<boolean>
 
 /* The privacy purge: deletes user telemetry and task registries on the server (when connected),
    then purges local queued answers, both consent choices, the anonymous id, sessions, goals,
-   Loti's talk, the mood prefs with any mood correction, and the profile (sign-out). */
-export async function deleteMyData(): Promise<void> {
+   Loti's talk, the mood prefs with any mood correction, and the profile (sign-out).
+   Returns false, and removes nothing, when the server delete fails: the anonymous id is the only
+   handle on the server copy, so forgetting it would leave that copy undeletable. */
+export async function deleteMyData(): Promise<boolean> {
   const userId = getUserId()
   if (!usingMocks()) {
     try {
-      await fetch(`/v1/user/telemetry?user_id=${encodeURIComponent(userId)}`, { method: 'DELETE' })
+      const res = await fetch(`/v1/user/telemetry?user_id=${encodeURIComponent(userId)}`, { method: 'DELETE' })
+      if (!res.ok) return false
     } catch {
-      // server unreachable or mock: continue with local deletion
+      return false
     }
   }
   const { theme, reducedMotion, resetDemoState, setTheme, setReducedMotion } = useAppStore.getState()
@@ -126,4 +129,5 @@ export async function deleteMyData(): Promise<void> {
   useEmilyStore.getState().reset()
   // The store, not just its key: a mounted Loti bubble would otherwise save the old turns back.
   useLotiSession.getState().clear()
+  return true
 }

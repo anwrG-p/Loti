@@ -8,6 +8,7 @@ import { useSessionStore } from '../features/insights/sessionStore'
 import { LotiBubbles } from '../features/loti/LotiBubbles'
 import { LOTI_SESSION_KEY, MAX_TURNS, loadLotiSession, useLotiSession } from '../features/loti/lotiSession'
 import { createCoachBrain, keywordCrisisGate } from '../features/loti/coachAdapter'
+import { tracker } from '../features/assessment/telemetry/tracker'
 
 function Where() {
   const loc = useLocation()
@@ -240,6 +241,24 @@ describe('CoachPage (/coach)', () => {
     expect(within(log()).queryByText('turn 0')).toBeNull()
     expect(last.isConnected).toBe(true)
     expect(last.textContent).toBe(`You: turn ${MAX_TURNS - 1}`)
+  })
+
+  it('sending a message without consent does not grant consent and makes no network call', async () => {
+    const user = userEvent.setup()
+    const transport = vi.fn(async () => null)
+    const brain = createCoachBrain({
+      enabled: true,
+      crisisGate: keywordCrisisGate,
+      transport,
+      consented: () => tracker.getStatus().coachConsent === 'granted',
+    })
+    renderAt('/coach', <CoachPage brain={brain} />)
+    await user.type(screen.getByRole('textbox', { name: /message to loti/i }), 'How can I stay focused?')
+    await user.click(screen.getByRole('button', { name: /send/i }))
+
+    expect(transport).not.toHaveBeenCalled()
+    expect(tracker.getStatus().coachConsent).not.toBe('granted')
+    expect(screen.getByTestId('coach-consent-banner')).toBeInTheDocument()
   })
 
   it('typing a message into chat input appends user turn and renders Loti reply', async () => {

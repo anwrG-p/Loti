@@ -156,3 +156,14 @@ def test_max_task_id_with_item_id_fits_meta_limit(client):
 def test_task_id_over_48_rejected(client, tmp_path):
     assert post(client, task_id="t" * 49).status_code == 422
     assert list(tmp_path.iterdir()) == []
+
+
+def test_client_cannot_set_anomaly_fields(client, tmp_path):
+    # A normal trial keeps server values whatever the client claims, in single and batch posts.
+    forged = {"anomaly_flag": "button_masher", "uncertainty_weight": 0.1, "confidence_score": 0.2}
+    assert post(client, **forged).status_code == 202
+    assert client.post(URL, json=[{**EVENT, **forged, "trial_index": 1}]).status_code == 202
+    for raw in (tmp_path / "u1.jsonl").read_text().splitlines():
+        line = json.loads(raw)
+        assert line["anomaly_flag"] is None
+        assert line["uncertainty_weight"] == 1.0 and line["confidence_score"] == 1.0

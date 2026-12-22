@@ -66,6 +66,9 @@ def _is_number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+LLM_MARK = "-llm-"  # dynamic_cache.cache_dispatcher.scored(): LLM variant ids are `{schema}-llm-{hash}`
+
+
 def schema_of(e: Event) -> str | None:
     """The exercise an event came from, read from its trial_meta signature (unique per exercise).
     Matrix logs no extra keys, so it is the pattern_induction event without relational's `hops`.
@@ -444,7 +447,7 @@ def task_scores(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
     by: dict[str, list[Event]] = {}
     for e in events:
         s = schema_of(e)
-        if s:
+        if s and LLM_MARK not in str(e.get("task_id", "")):  # LLM variants are stored, never scored
             by.setdefault(s, []).append(e)
 
     def get(s: str) -> list[Event]:
@@ -595,9 +598,7 @@ def task_scores(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
             inp["high_uncertainty"] = True
             inp["uncertainty_weight"] = 0.10
             inp["anomaly_flag"] = "button_masher"
-            # Flag data as highly uncertain rather than dropping cognitive ability score
-            if inp["score"] < 50.0:
-                inp["score"] = 50.0
+            # The score stays what was measured; the low weight is what keeps it from counting much.
 
     return out
 

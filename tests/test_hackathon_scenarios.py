@@ -77,7 +77,7 @@ def test_scenario_1_button_masher_anomaly_detection_and_score_protection():
     assert res_masher.confidence_score <= 0.20
     assert "rushed or distracted" in (res_masher.intervention_prompt or "")
 
-    # Test Layer A scoring behavior: ensure cognitive score does NOT drop to 0,
+    # Test Layer A scoring behavior: the measured score is kept as is,
     # and uncertainty is flagged as highly uncertain (>= 45.0 points)
     mashed_events = [
         {
@@ -114,12 +114,10 @@ def test_scenario_1_button_masher_anomaly_detection_and_score_protection():
     focus_pillar = feat["pillars"]["focus"]
     fluid_input = feat["inputs"]["FluidMatrices"]
 
-    # Condition: Input and pillar must flag data as highly uncertain rather than dropping cognitive ability score to 0
-    assert fluid_input["score"] >= 50.0, f"Input score dropped to {fluid_input['score']}"
+    # Condition: the data is flagged as highly uncertain; the measured score is kept, never raised
+    assert fluid_input["high_uncertainty"] and fluid_input["uncertainty_weight"] == 0.10
+    assert fluid_input["score"] < 50.0  # every matrix answer was wrong: no floor lifts it to 50
     assert focus_pillar["uncertainty"] >= 45.0, f"Expected high uncertainty, got {focus_pillar['uncertainty']}"
-    assert focus_pillar["score"] is not None and focus_pillar["score"] >= 49.9, (
-        f"Score dropped to {focus_pillar['score']}, should be protected from dropping to 0."
-    )
 
     # Action: AI Coach contextual intervention
     agent = AICoachAgent()
@@ -168,8 +166,8 @@ def test_scenario_2_stagnation_plateau_detection_and_loop_break():
     )
     resp = agent.handle_chat(req)
     assert OFFLINE_STAGNATION_REPLY == resp.reply_text
-    assert "flatlined" in resp.reply_text
-    assert "switched formats" in resp.reply_text
+    # Triggered by words, not by a measured plateau: no claim of a flatline or of a format switch.
+    assert "flatlined" not in resp.reply_text and "switched" not in resp.reply_text
     assert "new strategy" in resp.reply_text
 
 

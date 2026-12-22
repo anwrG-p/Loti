@@ -178,17 +178,22 @@ def append_events(
     return len(rows)
 
 
+def _owned(directory: Path, key: str) -> list[Path]:
+    """`key`'s files in `directory`, matched case-insensitively (a file written under another case
+    before ids were lowercased is still theirs). Ids have no dots, so the part before the first dot
+    is the owner: `u1` never matches `u10.jsonl`, and `.lock` (empty owner) is never anyone's."""
+    if not directory.is_dir():
+        return []
+    return sorted(p for p in directory.iterdir() if p.name.split(".", 1)[0].lower() == key and p.is_file())
+
+
 def _delete_owned(directory: Path, key: str) -> tuple[int, int]:
     """(JSONL lines, files) removed for `key` in `directory`, under that directory's lock."""
     lines = files = 0
     if not directory.is_dir():
         return 0, 0
     with telemetry_lock(directory):
-        # Ids have no dots, so the part before the first dot is the owner: `u1` never matches
-        # `u10.jsonl`, and `.lock` (empty owner) is never anyone's.
-        for path in list(directory.iterdir()):
-            if path.name.split(".", 1)[0].lower() != key or not path.is_file():
-                continue
+        for path in _owned(directory, key):
             if path.suffix.lower() == ".jsonl":
                 text = path.read_text(encoding="utf-8")
                 lines += sum(1 for line in text.splitlines() if line.strip())
@@ -239,6 +244,19 @@ def _read_owned(path: Path, room: int, limit: int) -> bytes | None:
             return None
 
 
+def _read_all_owned(directory: Path, key: str, room: int, limit: int) -> bytes | None:
+    """Every `.jsonl` file `key` owns in `directory` (the same match as delete), joined, or None."""
+    parts = []
+    for path in _owned(directory, key):
+        if path.suffix.lower() != ".jsonl":
+            continue
+        data = _read_owned(path, room, limit)
+        if data is not None:
+            room -= len(data)
+            parts.append(data if data.endswith(b"\n") or not data else data + b"\n")
+    return b"".join(parts) if parts else None
+
+
 def export_user(
     user_id: str,
     directory: Path | None = None,
@@ -256,9 +274,9 @@ def export_user(
     """
     key = user_key(user_id)
     limit = EXPORT_MAX_BYTES if max_bytes is None else max_bytes
-    telemetry = _read_owned((directory or telemetry_dir()) / f"{key}.jsonl", limit, limit)
+    telemetry = _read_all_owned(directory or telemetry_dir(), key, limit, limit)
     room = limit - len(telemetry or b"")
-    chat = _read_owned((coach_directory or coach_dir()) / f"{key}.jsonl", room, limit)
+    chat = _read_all_owned(coach_directory or coach_dir(), key, room, limit)
     room -= len(chat or b"")
     records, failed = [], []
     for name, (_, export) in list(_USER_STORES.items()):
