@@ -232,3 +232,11 @@ Start at [docs/README.md](docs/README.md) for architectural blueprints and proje
 - [docs/archive/MEMBER2_HANDOVER.md](docs/archive/MEMBER2_HANDOVER.md): (Archived) AI Coach safety architecture, prompt templates, and evaluation.
 - [docs/ui/contracts.md](docs/ui/contracts.md): Complete client-server JSON contract schemas.
 - [docs/archive/TEAM_PLAN.md](docs/archive/TEAM_PLAN.md): Historical five-member challenge architecture.
+
+---
+
+## License
+
+Copyright 2026 the Loti contributors. Licensed under the [Apache License 2.0](LICENSE).
+
+The agent skills in `.agents/skills/` include third-party work. They are not covered by this license and keep their own terms.
