@@ -50,6 +50,7 @@
 
 :root,
 [data-theme="light"] {
+  color-scheme: light; /* native controls, such as the age choice */
   /* Brand v2 semantic colour roles (light). Ratios in token-metadata.ts.
      --color-brand is the spec's text-safe sky #1E6FA8, used as the fill too: white on the spec
      fill #2B8FD6 is only 3.50:1. #2B8FD6 survives as --color-brand-vivid for graphics (>= 3:1).
@@ -234,6 +235,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   /* Brand v2 semantic colour roles (dark). Cards are green slate, the hue of the chalkboard
      (--color-canvas), lifted a step and edged by --color-border: no navy on the board. */
   --color-canvas: #162621;

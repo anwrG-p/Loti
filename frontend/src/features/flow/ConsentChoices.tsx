@@ -58,7 +58,7 @@ export function ConsentChoices({
                 value={band}
                 checked={age === band}
                 onChange={() => { setAge(band); setError('') }}
-                className="focus-ring size-5 accent-brand dark:scheme-dark"
+                className="focus-ring size-5 accent-brand"
               />
               {label}
             </label>
