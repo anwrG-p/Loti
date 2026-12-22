@@ -23,7 +23,7 @@ from .learners import PRESETS
 from .run import manifest, pip_freeze, write_csv
 
 # The gate's margin is on the marginal shift. Averaged over these learners, an item shift of 0.525 is a
-# marginal shift of about 0.43 (printed with every result), so acceptance there is the false-acceptance rate.
+# marginal shift of about 0.43 (printed with every result): acceptance NEAR the margin, not exactly at it.
 SHIFTS = (-0.525, 0.0, 0.525)
 LOOKS = (200, 400, 600)
 
@@ -118,13 +118,14 @@ def main(argv: list[str] | None = None) -> None:
     (args.out / "manifest.json").write_text(json.dumps(ran, indent=2) + "\n", encoding="utf-8")
     for shift in SHIFTS:
         s = summarize([r for r in rows if r["shift"] == shift])
-        print(f"item shift {shift:+.2f}: accept {s['accept']:.3f} (SE {s['accept_se']:.3f}), "
+        print(f"item shift {shift:+.3f}: accept {s['accept']:.3f} (SE {s['accept_se']:.3f}), "
               f"mean pairs {s['mean_pairs']:.0f}, marginal shift {s['marginal_shift']:+.3f}, "
               f"control accuracy {s['p_control']:.3f}")
     ungated = late_levels(args.users, args.seed, variant_shift=0.43, variant_scored=True)
+    unshifted = late_levels(args.users, args.seed, variant_shift=0.0, variant_scored=True)
     procedural = late_levels(args.users, args.seed)
     print(f"served level, last quarter: ungated +0.43 {mean_ci(ungated)}, procedural {mean_ci(procedural)}, "
-          f"difference {mean_ci(ungated - procedural)}")
+          f"difference {mean_ci(ungated - procedural)}, of which the shift {mean_ci(ungated - unshifted)}")
 
 
 if __name__ == "__main__":

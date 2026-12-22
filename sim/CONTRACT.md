@@ -60,6 +60,7 @@ flatline finding is a reported outcome, never a test that must pass.
 
 ## Variants and the gate study
 
+The variants are simulated: generated items with a planted difficulty shift, not text from a model.
 With `variant_shift` set, the simulator offers AI-style matrix variants through the real
 `Dispatcher.offer()`, one in every pool in use that holds none, so nearly every new serve is a variant.
 A variant is a generated item with the level's typical radicals and one fake template id. Its success
@@ -72,4 +73,5 @@ move the staircase. Rows carry `variant` (0/1) and `pair` (the variant's task id
 `dynamic_cache/gate_cli.py` does) on the first 600 complete pairs of each replicate, in the order
 completed with the learners running side by side, at item shifts -0.525, 0 and +0.525. The margin is on
 the marginal shift (between the arms' overall accuracies), which the study reports next to the item
-shift: 0.525 is about 0.43 once averaged over these learners, so acceptance there is false acceptance. Its learners answer only about 30 trials each, so most are still far from their 85% level.
+shift: 0.525 is about 0.43 once averaged over these learners, so it gives acceptance near the margin. A
+claim about the error rate at the margin needs a shift calibrated on separate seeds and more replicates. Its learners answer only about 30 trials each, so most are still far from their 85% level.

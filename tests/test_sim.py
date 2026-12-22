@@ -265,7 +265,10 @@ def test_probes_do_not_change_the_served_trajectory():
 # --- variants and the gate study ---------------------------------------------------------------------
 
 
-def test_variants_are_served_in_matched_pairs_and_never_reach_the_trial_log():
+def test_variants_are_served_in_matched_pairs_and_never_reach_the_trial_log(monkeypatch, tmp_path):
+    mine = tmp_path / "mine.json"  # the app's own list must not reach the simulator
+    mine.write_text(json.dumps({"accepted": ["matrix:000000"], "rejected": []}), encoding="utf-8")
+    monkeypatch.setenv("TEMPLATE_LIST_PATH", str(mine))
     log = TrialLog()
     rows = run(Config(users_per_preset=1, trials=80, presets=("stationary",), variant_shift=0.0), seed=2, log=log)
     pairs = complete_pairs(rows)

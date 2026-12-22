@@ -118,12 +118,12 @@ def make_dispatcher(registry: Path, trials, clock, seed: int, on_step=None, vari
 
 
 @contextmanager
-def _accepted_template():
-    """The fake template on the dispatcher's accepted list, for this block only."""
+def _template_list(accepted: list[str]):
+    """The dispatcher reads this template list for this block, never the app's own."""
     before = os.environ.get("TEMPLATE_LIST_PATH")
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "templates.json"
-        path.write_text(json.dumps({"accepted": [f"{SCHEMA}:{TEMPLATE}"], "rejected": []}), encoding="utf-8")
+        path.write_text(json.dumps({"accepted": accepted, "rejected": []}), encoding="utf-8")
         os.environ["TEMPLATE_LIST_PATH"] = str(path)
         template_lists.cache_clear()
         try:
@@ -165,8 +165,8 @@ def run(cfg: Config, seed: int, log: TrialLog | None = None, steps: list[dict] |
         if steps is not None:
             steps.append({"user": key, "at": clock.now.isoformat(), "old_level": old, "new_level": new})
 
-    gated = cfg.variant_shift is None or not cfg.variant_scored
-    with nullcontext() if gated else _accepted_template():
+    accepted = [f"{SCHEMA}:{TEMPLATE}"] if cfg.variant_scored else []
+    with nullcontext() if cfg.variant_shift is None else _template_list(accepted):
         _run_all(cfg, seed, log, clock, p_correct, probes, on_step, rows)
     return rows
 
