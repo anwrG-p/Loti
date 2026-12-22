@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { X } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { ExerciseHost } from '../features/assessment/ExerciseHost'
+import { nextAttempt } from '../features/assessment/tasks/taskSource'
 import { tracker } from '../features/assessment/telemetry/tracker'
 import type { TelemetryEvent } from '../features/assessment/telemetry/types'
 import { BASELINE_SCHEMAS, fastTask, isFastRun, shortenBaselineTask } from '../features/flow/baseline'
@@ -26,7 +27,7 @@ export default function BaselinePage() {
   const { search } = useLocation()
   const fast = useMemo(() => isFastRun(search), [search])
   const [step, setStep] = useState(0)
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState(nextAttempt)
   const [paused, setPaused] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const current = useRef<string | null>(null)
@@ -52,6 +53,7 @@ export default function BaselinePage() {
       if (done) finished.current += 1
       if (step + 1 < TOTAL) {
         setStep(step + 1)
+        setAttempt(nextAttempt())
         return
       }
       saveRun(events.current, taskIds.current) // nothing scored (every exercise skipped): no session
@@ -89,7 +91,7 @@ export default function BaselinePage() {
   }, [paused, pause])
 
   const resume = () => {
-    setAttempt((a) => a + 1)
+    setAttempt(nextAttempt())
     setPaused(false)
   }
 

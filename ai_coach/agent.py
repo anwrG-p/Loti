@@ -88,14 +88,6 @@ OFFLINE_ANOMALY_REPLY = (
     + BUBBLE_SEPARATOR
     + "Feeling rushed or distracted right now?"
 )
-# Fires on the user's own words, not on a measured plateau, so it claims neither a flatline nor a switch.
-OFFLINE_STAGNATION_REPLY = (
-    "Plateaus are a normal part of practice."
-    + BUBBLE_SEPARATOR
-    + "Mixing in a different exercise can help."
-    + BUBBLE_SEPARATOR
-    + "Try testing a brand new strategy."
-)
 OFFLINE_TIER_GUIDANCE = {
     ArchetypeTier.EXPLORER: "Small, steady steps work well right now.",
     ArchetypeTier.PRACTITIONER: "Nice rhythm. Try testing your first guess.",
@@ -113,7 +105,6 @@ def known_loti_replies() -> Set[str]:
         OFFLINE_SCORE_REPLY,
         OFFLINE_PUSHBACK_REPLY,
         OFFLINE_ANOMALY_REPLY,
-        OFFLINE_STAGNATION_REPLY,
         *(t + BUBBLE_SEPARATOR + OFFLINE_NEXT_QUESTION for t in OFFLINE_TIER_GUIDANCE.values()),
         g.CRISIS_REPLY_EN, g.CRISIS_REPLY_FR, g.CRISIS_SIGNPOST_EN, g.CRISIS_SIGNPOST_FR,
         g.FRONTEND_CRISIS_MESSAGE, g.HEALTH_SIGNPOST_REPLY, g.SAFE_FALLBACK_REPLY,
@@ -544,13 +535,7 @@ class AICoachAgent:
         ):
             return OFFLINE_ANOMALY_REPLY
 
-        # 3. Stagnation plateau (Scenario 2)
-        if any(w in lower_msg for w in ["plateau", "stuck", "flatline", "stagnat"]) or (
-            adaptation_reason and ("plateau" in adaptation_reason.lower() or "stagnat" in adaptation_reason.lower())
-        ):
-            return OFFLINE_STAGNATION_REPLY
-
-        # 4. "Why" Explainability pipeline query (Scenario 3)
+        # 3. "Why" Explainability pipeline query (Scenario 3)
         if any(w in lower_msg for w in ["why", "harder", "faster", "change", "adapted", "pacing", "different", "assign"]):
             if any(term in lower_msg for term in ["assign", "today", "specific", "picked"]):
                 pipeline_expl = self.explainer.explain_assignment_from_pipeline(
@@ -607,48 +592,33 @@ class AICoachAgent:
         user_id: str,
         cluster_id: int,
         delta_vector: Optional[Dict[str, float]] = None,
-        pillar_scores: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         """Produce a structured, personalized cognitive learning curriculum."""
-        from dynamic_cache.asymmetrical_planner import plan_asymmetrical_curriculum
 
         tier = self.scorer.get_tier_for_cluster(cluster_id)
         deltas = delta_vector or {}
 
-        asym_plan = None
-        if pillar_scores:
-            asym_plan = plan_asymmetrical_curriculum(pillar_scores)
-
-        if asym_plan and asym_plan.is_asymmetrical:
-            modules = asym_plan.curriculum_modules
-            learning_title = f"{tier.value.title()} Asymmetrical Adaptive Track"
-            radar_split = asym_plan.radar_split
-            asym_detected = True
-        else:
-            modules = [
-                {
-                    "module_id": "MOD-WM-01",
-                    "title": "Working Memory Stabilization",
-                    "focus": "Dual N-Back sequence stability and chunking heuristics",
-                    "target_duration_mins": 10,
-                },
-                {
-                    "module_id": "MOD-PI-02",
-                    "title": "Matrix Pattern Induction Agility",
-                    "focus": "Rule-extrapolation speed across progressive rotational matrices",
-                    "target_duration_mins": 12,
-                },
-                {
-                    "module_id": "MOD-EF-03",
-                    "title": "Executive Task-Switching Conditioning",
-                    "focus": "Cognitive flexibility under variable distractor loads",
-                    "target_duration_mins": 8,
-                },
-            ]
-            learning_title = f"{tier.value.title()} Adaptive Cognitive Track"
-            radar_split = None
-            asym_detected = False
-
+        modules = [
+            {
+                "module_id": "MOD-WM-01",
+                "title": "Working Memory Stabilization",
+                "focus": "Dual N-Back sequence stability and chunking heuristics",
+                "target_duration_mins": 10,
+            },
+            {
+                "module_id": "MOD-PI-02",
+                "title": "Matrix Pattern Induction Agility",
+                "focus": "Rule-extrapolation speed across progressive rotational matrices",
+                "target_duration_mins": 12,
+            },
+            {
+                "module_id": "MOD-EF-03",
+                "title": "Executive Task-Switching Conditioning",
+                "focus": "Cognitive flexibility under variable distractor loads",
+                "target_duration_mins": 8,
+            },
+        ]
+        learning_title = f"{tier.value.title()} Adaptive Cognitive Track"
         result = {
             "user_id": user_id,
             "archetype_id": cluster_id,
@@ -658,8 +628,5 @@ class AICoachAgent:
             "recommended_weekly_sessions": 3 if tier == ArchetypeTier.EXPLORER else 4,
             "explainability_anchor": self.explainer.generate_adaptation_rationale(deltas, cluster_id),
             "safety_certified": True,
-            "is_asymmetrical": asym_detected,
         }
-        if radar_split is not None:
-            result["radar_split"] = radar_split
         return result

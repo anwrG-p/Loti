@@ -52,12 +52,13 @@ function validTask(x: unknown): x is TaskPayload {
 // Read per call (not at module load) so tests can stubEnv; mocks are on unless explicitly 'false'.
 export const usingMocks = () => import.meta.env.VITE_USE_MOCKS !== 'false'
 
+// Both entry points share the page-load session, so their attempts share a counter.
+let attemptCount = 0
+export const nextAttempt = () => attemptCount++
+
 // GET /v1/tasks/next (Member 5). In mock mode it returns the fixture for `schemaType`, else
-// fixtures[seq % length]; `seq` is the caller's task counter, so in mock mode a repeated call
-// (StrictMode's double effect) gets the same task. Real mode ignores `schemaType`: the generator
-// decides (R2). Real mode has no such guarantee: in dev, StrictMode's double effect sends two GETs
-// and the caller keeps only the second, so the server may hand out (and count) a task nobody sees.
-// Note for Member 5: make /v1/tasks/next idempotent per (user, seq) or tolerate unplayed tasks.
+// fixtures[seq % length]. Real mode uses the optional schema filter and replays requests
+// with the same sessionId and seq.
 // `inks: 'cvd_safe'` (default: Settings' "Colour-blind friendly colours") asks for the colour-blind
 // friendly Stroop inks: real mode sends inks=cvd_safe, and a classic Stroop block that still comes
 // back (mock mode, or a server that ignored it) is converted on the device (toCvdSafe).

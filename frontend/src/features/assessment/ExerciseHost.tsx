@@ -7,7 +7,7 @@ import { TrialRecorder } from './telemetry/tracker'
 import type { SchemaType, TaskPayload } from './telemetry/types'
 
 type ExerciseHostProps = {
-  schemaType: SchemaType // chosen by the page (R2); real mode ignores it
+  schemaType?: SchemaType | undefined // left out: Loti picks
   attempt: number // bump to start a fresh task (R3)
   onDone: () => void
   // The block is over and its end card shows: from here a pause must not discard it.
@@ -18,14 +18,13 @@ type ExerciseHostProps = {
   // Reshapes the fetched task before it runs (the baseline's ?fast=1 test hook).
   prepare?: (task: TaskPayload) => TaskPayload
   // The task that runs, with its final task_id: a page collects its own events by it.
-  onTask?: (taskId: string) => void
+  onTask?: (taskId: string, schemaType: SchemaType) => void
 }
 
 // One session per page load: every task played until a reload shares it.
 let sessionId: string | null = null
 const getSessionId = () => (sessionId ??= newId())
-// Counts fetches for the whole page load. The page's `attempt` restarts at 0 whenever the page
-// remounts (exit and come back, Back/Forward), so it cannot make mock task ids unique.
+// Counts fetches for the whole page load, so mock task ids stay unique even when an attempt is fetched twice.
 let fetchCount = 0
 
 // Fetches one task, records it with its own TrialRecorder and renders the matching exercise inside
@@ -45,25 +44,27 @@ export function ExerciseHost({ schemaType, attempt, onDone, onBlockEnd, onBlockS
     let live = true
     setRun(null)
     const userId = getUserId()
+    const session = getSessionId()
     const fetchNo = ++fetchCount
-    fetchNextTask(userId, attempt, { schemaType }).then(
+    // The same session and attempt always get the same task back, so a repeated request costs nothing.
+    fetchNextTask(userId, attempt, { schemaType, sessionId: session }).then(
       (fetched) => {
         if (!live) return
         // Mock fixtures reuse one task_id per schema; a session token plus the page-load fetch
         // counter keeps task_id and item_id unique per run, across remounts and reloads (R3).
         // Fits the 48-char limit.
         const unique = usingMocks()
-          ? { ...fetched, task_id: `${fetched.task_id}.${getSessionId().slice(0, 8)}.${fetchNo}` }
+          ? { ...fetched, task_id: `${fetched.task_id}.${session.slice(0, 8)}.${fetchNo}` }
           : fetched
         const task = cb.current.prepare?.(unique) ?? unique
         const recorder = new TrialRecorder({
           user_id: userId,
-          session_id: getSessionId(),
+          session_id: session,
           task_id: task.task_id,
           dimension: task.dimension, // R1: the payload's dimension, never the UI registry's
           voice_opt_in: false, // D1: no voice
         })
-        cb.current.onTask?.(task.task_id)
+        cb.current.onTask?.(task.task_id, task.schema_type)
         setRun({ task, recorder })
       },
       (err: unknown) => {

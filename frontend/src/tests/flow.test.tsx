@@ -24,19 +24,17 @@ const stub = { failing: null as SchemaType | 'all' | null, wrongOnFirstAttempt: 
 vi.mock('../features/assessment/ExerciseHost', () => ({
   ExerciseHost: ({
     schemaType,
-    attempt,
     onTask,
     onDone,
     onError,
   }: {
     schemaType: SchemaType
-    attempt: number
     onTask?: (id: string) => void
     onDone: () => void
     onError: (msg: string) => void
   }) => {
     const [running, setRunning] = useState(false)
-    const id = `stub-${schemaType}-${attempt}`
+    const [id] = useState(() => `stub-${schemaType}-${stub.tasks.length}`)
     useEffect(() => {
       if (stub.failing === schemaType || stub.failing === 'all') return onError('This exercise could not be shown.')
       stub.tasks.push(id)
@@ -46,7 +44,7 @@ vi.mock('../features/assessment/ExerciseHost', () => ({
       setRunning(true)
       const r = new TrialRecorder({ user_id: getUserId(), session_id: 's', task_id: id, dimension: 'pattern_induction', voice_opt_in: false })
       r.start(0)
-      tracker.push(r.finish({ correct: !(stub.wrongOnFirstAttempt && attempt === 0), meta: META[schemaType] }))
+      tracker.push(r.finish({ correct: !(stub.wrongOnFirstAttempt && id === stub.tasks[0]), meta: META[schemaType] }))
     }
     return running ? (
       <div data-block-running="true">
@@ -162,7 +160,7 @@ describe('/baseline', () => {
   })
 
   it('a paused attempt is dropped: its events are neither scored nor kept to send', async () => {
-    stub.wrongOnFirstAttempt = true // attempt 0 answers wrong, the restart answers right
+    stub.wrongOnFirstAttempt = true // The first block answers wrong, the restart answers right.
     go('/baseline')
     fireEvent.click(await screen.findByRole('button', { name: 'Begin relational' }))
     expect(tracker.getStatus().queuedCount).toBe(1)

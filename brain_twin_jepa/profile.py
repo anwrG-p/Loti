@@ -345,8 +345,6 @@ def fatigue_grid_section(sessions: list[Session]) -> list[dict]:
 
 
 def build(key: str, sessions: list[Session], summaries: list[SessionSummary], state, h: int) -> dict:
-    from dynamic_cache.asymmetrical_planner import plan_asymmetrical_curriculum
-
     scored = [s for s in summaries if any(v is not None for v in s.pillars.values())]
     if len(scored) < PROFILE_MIN_SESSIONS:
         collab = collaboration_section(key)
@@ -362,7 +360,6 @@ def build(key: str, sessions: list[Session], summaries: list[SessionSummary], st
     model, model_reason = cluster_model()
     archetype, archetype_reason = archetype_section(state, model, model_reason)
     forecast, forecast_reason = forecast_section(sessions, h)
-    asym = plan_asymmetrical_curriculum(latest_scores(summaries))
     res = {
         "user_id": key,
         "status": "ok",
@@ -378,8 +375,6 @@ def build(key: str, sessions: list[Session], summaries: list[SessionSummary], st
         "snapshots": snapshots_section(summaries, state),
         "fatigue_grid": fatigue_grid_section(sessions),
     }
-    if asym.is_asymmetrical:
-        res["asymmetrical_plan"] = asym.radar_split
     return res
 
 

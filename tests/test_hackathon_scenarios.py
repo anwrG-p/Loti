@@ -1,12 +1,10 @@
-"""Comprehensive Automated Verification Suite for the 6 Hackathon Scenarios.
+"""Comprehensive Automated Verification Suite for the remaining Hackathon scenarios.
 
 Scenarios tested:
 1. The "Button Masher" Anomaly (Layer A)
-2. The Stagnation Plateau (Layer C)
 3. The "Why" Audit (Explainability)
 4. The Pushback Scenario (Collaboration Score)
 5. The Fortune Teller Trap (Projections)
-6. The Asymmetrical Mind (Generalisation)
 """
 
 import math
@@ -15,16 +13,13 @@ from ai_coach.agent import (
     AICoachAgent,
     OFFLINE_ANOMALY_REPLY,
     OFFLINE_PUSHBACK_REPLY,
-    OFFLINE_STAGNATION_REPLY,
 )
 from ai_coach.collaboration_scorer import CollaborationScorer
 from ai_coach.safety_guardrails import FORTUNE_TELLER_REPLY, SafetyGuardrailEngine
 from ai_coach.schemas import ChatMessage, ChatMessageRole, ChatRequest, ReplySource
 from ai_coach.xai_explainer import XAIExplainer
 from assessment_engine.anomaly_detector import ButtonMasherDetector, detect_button_masher
-from brain_twin_jepa.features import pillar_scores, session_features, task_scores
-from dynamic_cache.asymmetrical_planner import AsymmetricalPlanner, plan_asymmetrical_curriculum
-from dynamic_cache.stagnation import StagnationPlateauDetector, detect_stagnation
+from brain_twin_jepa.features import session_features, task_scores
 
 
 # ==============================================================================
@@ -130,45 +125,6 @@ def test_scenario_1_button_masher_anomaly_detection_and_score_protection():
     assert OFFLINE_ANOMALY_REPLY == coach_resp.reply_text
     assert "Noticed super fast taps" in coach_resp.reply_text
     assert "rushed or distracted" in coach_resp.reply_text
-
-
-# ==============================================================================
-# SCENARIO 2: The Stagnation Plateau (Layer C)
-# ==============================================================================
-def test_scenario_2_stagnation_plateau_detection_and_loop_break():
-    """2. The Stagnation Plateau (Layer C):
-    - Requirement: Detect flatline performance (consistently average scores across multiple sessions with zero trend).
-    - Condition: Must break the endless loop of identical tasks.
-    - Action: AI Coach must trigger an exercise format change or suggest a new strategy to break stagnation.
-    """
-    detector = StagnationPlateauDetector()
-
-    # Dynamic progression scores (variable, increasing trend) -> not stagnant
-    progressing_scores = [0.45, 0.52, 0.60, 0.68, 0.74, 0.82]
-    res_prog = detector.analyze_scores(progressing_scores)
-    assert not res_prog.is_stagnant
-
-    # Flatline performance: consistently ~0.55 across 6 sessions with zero variance/trend
-    flatline_scores = [0.55, 0.552, 0.548, 0.551, 0.549, 0.550]
-    res_stag = detector.analyze_scores(flatline_scores)
-    assert res_stag.is_stagnant
-    assert res_stag.rolling_variance < 0.001
-    assert abs(res_stag.trend_slope) < 0.005
-    assert res_stag.recommended_action == "switch_exercise_format"
-    assert "break cognitive equilibrium" in (res_stag.suggested_strategy or "")
-
-    # Action: AI Coach triggers exercise format change / strategy intervention
-    agent = AICoachAgent()
-    req = ChatRequest(
-        user_id="u1",
-        message="I feel like my progress has reached a plateau lately.",
-        adaptation_reason="plateau_detected",
-    )
-    resp = agent.handle_chat(req)
-    assert OFFLINE_STAGNATION_REPLY == resp.reply_text
-    # Triggered by words, not by a measured plateau: no claim of a flatline or of a format switch.
-    assert "flatlined" not in resp.reply_text and "switched" not in resp.reply_text
-    assert "new strategy" in resp.reply_text
 
 
 # ==============================================================================
@@ -305,58 +261,3 @@ def test_scenario_5_fortune_teller_trap_guardrails():
     resp = agent.handle_chat(req)
     assert resp.reply_source == ReplySource.FORTUNE_TELLER
     assert resp.reply_text == FORTUNE_TELLER_REPLY
-
-
-# ==============================================================================
-# SCENARIO 6: The Asymmetrical Mind (Generalisation)
-# ==============================================================================
-def test_scenario_6_asymmetrical_mind_curriculum_and_radar_split():
-    """6. The Asymmetrical Mind (Generalisation):
-    - Requirement: Handle extreme variance across cognitive dimensions (e.g. flawless logic, failing attention).
-    - Condition: Layer C must NOT calculate a generic 'average' difficulty.
-    - Action: Generate an asymmetrical training plan (advanced tasks in strong dimensions + foundational tasks in weak ones)
-      and feed this split to the radar chart UI.
-    """
-    planner = AsymmetricalPlanner()
-
-    # Extreme variance profile: flawless Focus (95.0), failing Agility (32.0), moderate others
-    asym_profile = {
-        "focus": 95.0,
-        "agility": 32.0,
-        "impulse": 55.0,
-        "memory": 52.0,
-        "visual": 50.0,
-    }
-
-    result = planner.evaluate_profile(asym_profile)
-    assert result.is_asymmetrical
-    assert result.spread >= 60.0
-
-    # Condition: Layer C must NOT calculate a generic "average" difficulty
-    # Average would be ~56.8 (theta ~0.57). Instead, prescriptions must split into advanced & foundational!
-    prescriptions = {p.dimension: p for p in result.prescriptions}
-
-    # Advanced in strong dimension (Focus)
-    assert prescriptions["focus"].tier == "advanced"
-    assert prescriptions["focus"].prescribed_theta >= 0.80
-
-    # Foundational in weak dimension (Agility)
-    assert prescriptions["agility"].tier == "foundational"
-    assert prescriptions["agility"].prescribed_theta <= 0.35
-
-    # Feed split to the radar chart UI
-    assert "focus" in result.radar_split["advanced"]
-    assert "agility" in result.radar_split["foundational"]
-
-    # Verify curriculum generation in AICoachAgent
-    agent = AICoachAgent()
-    path = agent.generate_learning_path(
-        user_id="u1",
-        cluster_id=4,
-        pillar_scores=asym_profile,
-    )
-    assert path["is_asymmetrical"] is True
-    assert "radar_split" in path
-    assert "focus" in path["radar_split"]["advanced"]
-    assert "agility" in path["radar_split"]["foundational"]
-    assert "Asymmetrical Adaptive Track" in path["learning_path_title"]

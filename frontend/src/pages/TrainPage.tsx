@@ -14,7 +14,7 @@ import type { TaskSchemaType } from '../types'
 const PRIMARY = 'tactile-btn my-2 inline-flex min-h-11 items-center gap-1 border-transparent bg-brand px-5 text-base font-semibold text-brand-ink hover:bg-brand-hover'
 const ROW = 'focus-ring -mx-2 flex min-h-12 items-center justify-between gap-4 rounded-md px-2 text-base text-ink hover:text-brand'
 
-/* Train: one line from Loti, then the pillars, each with its exercises. Each row is itself the link
+/* Train: one line from Loti, "Loti picks" (any exercise, the one not done for longest), then the pillars, each with its exercises. Each row is itself the link
    (the name and a chevron; its accessible name is "Start <name>"), so "Start" is not repeated down
    the page (rule 14). The pillar asked for in ?pillar= (the dashboard's "Start today's session"),
    else the weakest scored one, comes first and is highlighted; its first exercise is the page's one
@@ -71,6 +71,10 @@ export default function TrainPage() {
           </div>
           <p className={`tactile-card max-w-md px-4 py-3 text-base text-ink ${enter('anim-bubble')}`}>{line}</p>
         </div>
+        <Link to="/task/working_memory?schema=loti" className={ROW}>
+          <span>Loti picks</span>
+          <ChevronRight size={20} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-ink-muted" />
+        </Link>
       </div>
 
       <div className="flex flex-col gap-2">

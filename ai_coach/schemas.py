@@ -177,7 +177,6 @@ class ReplySource(str, Enum):
     FORTUNE_TELLER = "fortune_teller"    # fortune teller trap: absolute prediction requested
     PUSHBACK_INTERVENTION = "pushback_intervention"
     ANOMALY_INTERVENTION = "anomaly_intervention"
-    STAGNATION_INTERVENTION = "stagnation_intervention"
 
 
 class ChatMessageRole(str, Enum):
@@ -206,7 +205,6 @@ class ChatRequest(BaseModel):
     anomaly_flag: Optional[str] = None
     recent_rt_drop_ms: Optional[float] = None
     fatigue_bucket: Optional[str] = None
-    pillar_scores: Optional[Dict[str, float]] = None
 
 
 class CoachingResponse(BaseModel):

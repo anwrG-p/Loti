@@ -6,6 +6,7 @@ import type { DimensionConfig, TaskSchemaType } from '../types'
 import { useAppStore } from '../state/useAppStore'
 import { useDevicePrefs } from '../state/devicePrefs'
 import { ExerciseHost } from '../features/assessment/ExerciseHost'
+import { nextAttempt } from '../features/assessment/tasks/taskSource'
 import { EXERCISE_NAME } from '../features/assessment/names'
 import { adaptTaskForDifficulty } from '../features/assessment/tasks/taskDifficulty'
 import { tracker } from '../features/assessment/telemetry/tracker'
@@ -78,14 +79,19 @@ export default function TaskRunnerPage() {
   )
 
   // R2: ?schema= picks the exercise when the dimension has it, else its first schema type.
+  // ?schema=loti (Train's "Loti picks") names none: the server picks from all of them.
   const schemaParam = searchParams.get('schema')
-  const schemaType: TaskSchemaType =
-    currentDim.schemaTypes.find((s) => s === schemaParam) ?? currentDim.schemaTypes[0] ?? 'n_back'
-  const name = EXERCISE_NAME[schemaType]
+  const schemaType =
+    schemaParam === 'loti'
+      ? undefined
+      : currentDim.schemaTypes.find((s) => s === schemaParam) ?? currentDim.schemaTypes[0] ?? 'n_back'
+  const [pickedSchema, setPickedSchema] = useState<TaskSchemaType>()
+  const shownSchema = schemaType ?? pickedSchema
+  const name = shownSchema ? EXERCISE_NAME[shownSchema] : 'Loti picks'
 
   const [stage, setStage] = useState<Stage>('running')
   // Bumped on every (re)start, so ExerciseHost fetches a fresh task (R3).
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState(nextAttempt)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   // The exercise reached its end card: the block is finished and only waits for Continue.
   const [blockEnded, setBlockEnded] = useState(false)
@@ -103,8 +109,9 @@ export default function TaskRunnerPage() {
 
   useEffect(() => tracker.onEvent((e) => setRunEvents((prev) => [...prev, e])), [])
 
-  const onTask = useCallback((id: string) => {
+  const onTask = useCallback((id: string, schema: TaskSchemaType) => {
     taskId.current = id
+    setPickedSchema(schema)
     saved.current = false
     setSavedRun(false)
     setRunEvents([])
@@ -131,24 +138,21 @@ export default function TaskRunnerPage() {
     return (rapidErrors >= 2 && rapidErrors / valid.length >= 0.25) || (avgRt < 220 && errors > 0)
   }, [runEvents])
 
-  // Any (re)start mounts a fresh task (onTask resets the run); a remount with the same attempt
-  // would repeat item_ids.
+  // Start a new block. A load retry below keeps the current attempt.
   const run = useCallback(() => {
-    setAttempt((a) => a + 1)
+    setAttempt(nextAttempt())
+    setPickedSchema(undefined)
     setBlockEnded(false)
     setBlockStarted(false)
     setStage('running')
   }, [])
-  // A new dimension (Back/Forward, the switcher, a link) is a new block: reset while rendering,
-  // so the completed screen can never pair the old block's totals with the new dimension.
-  const [blockDimId, setBlockDimId] = useState(currentDim.id)
-  if (blockDimId !== currentDim.id) {
-    setBlockDimId(currentDim.id)
+  // Reset on navigation so the summary never pairs the old block's totals with a new exercise.
+  const selection = `${currentDim.id}/${schemaType ?? 'loti'}`
+  const [blockSelection, setBlockSelection] = useState(selection)
+  if (blockSelection !== selection) {
+    setBlockSelection(selection)
     setRunEvents([])
-    setAttempt((a) => a + 1)
-    setBlockEnded(false)
-    setBlockStarted(false)
-    setStage('running')
+    run()
   }
   const handleBlockEnd = useCallback(() => setBlockEnded(true), [])
   const handleBlockStart = useCallback(() => setBlockStarted(true), [])
@@ -174,6 +178,8 @@ export default function TaskRunnerPage() {
   }, [blockEnded, complete])
   const handleError = useCallback((msg: string) => {
     setErrorMsg(msg)
+    setBlockEnded(false)
+    setBlockStarted(false)
     setStage('error')
   }, [])
 
@@ -296,7 +302,7 @@ export default function TaskRunnerPage() {
           <h1 className="font-display text-2xl font-bold text-ink">This exercise didn't load.</h1>
           <p className="text-ink">Check your connection and try again.</p>
           {judge && errorMsg && <p className="font-mono-tabular text-xs text-ink-muted break-words">{errorMsg}</p>}
-          <Button size="lg" onClick={run}>
+          <Button size="lg" onClick={() => setStage('running')}>
             Try again
           </Button>
           {backToTrain}
@@ -340,7 +346,7 @@ export default function TaskRunnerPage() {
                       next.set('schema', s)
                       return next
                     })
-                    run()
+                    if (s === schemaType) run()
                   }}
                 >
                   Exercise: {s}

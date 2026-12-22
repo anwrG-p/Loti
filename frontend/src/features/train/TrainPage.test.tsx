@@ -93,6 +93,12 @@ describe('Train (/train)', () => {
     expect(primaries(page)[0]).toHaveTextContent('Start Strategic Blueprint')
   })
 
+  it('"Loti picks" opens the runner without naming an exercise', () => {
+    renderTrain()
+    fireEvent.click(screen.getByRole('link', { name: 'Loti picks' }))
+    expect(screen.getByText('runner /task/working_memory?schema=loti')).toBeInTheDocument()
+  })
+
   it('Start opens the runner', () => {
     renderTrain()
     fireEvent.click(screen.getByRole('link', { name: 'Start Logic Web' }))

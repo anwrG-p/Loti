@@ -1,8 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tracker } from '../features/assessment/telemetry/tracker'
-import type { TelemetryEvent } from '../features/assessment/telemetry/types'
+import type { TaskPayload, TelemetryEvent } from '../features/assessment/telemetry/types'
+import fixtures from '../features/assessment/tasks/fixtures.json'
 import { useSessionStore } from '../features/insights/sessionStore'
 import TaskRunnerPage from '../pages/TaskRunnerPage'
 import { useAppStore } from '../state/useAppStore'
@@ -58,6 +60,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   tracker.clear()
   sessionStorage.clear()
 })
@@ -73,6 +77,58 @@ const paused = () => screen.queryByRole('heading', { name: 'Paused' })
 const completed = () => screen.getByRole('button', { name: 'Back to Train' })
 
 describe('TaskRunnerPage mounts the real exercises', () => {
+  it('Loti picks requests any exercise and shows the returned exercise and its instructions', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    const stroop = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'stroop')
+    const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(stroop)))
+    vi.stubGlobal('fetch', fetchTask)
+    renderAt('/task/working_memory?schema=loti')
+    const query = new URL(fetchTask.mock.lastCall![0], location.origin).searchParams
+    expect(query.has('schema_type')).toBe(false)
+    expect(query.has('dimension')).toBe(false)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Color Clash' })).toBeInTheDocument()
+    expect(screen.getByText('Ignore what the word says.')).toBeInTheDocument()
+  })
+
+  it('reuses request identity on a StrictMode double effect and retry, then uses a new seq on Resume', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    const mst = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'mst')
+    const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(mst)))
+      .mockImplementationOnce(async () => new Response(null, { status: 503 }))
+      .mockImplementationOnce(async () => new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', fetchTask)
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/task/episodic_pattern_separation']}>
+          <Routes>
+            <Route path="/task/:dimId" element={<TaskRunnerPage />} />
+          </Routes>
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    const identity = (call: string[]) => {
+      const query = new URL(call[0]!, location.origin).searchParams
+      return [query.get('session_id'), query.get('seq')]
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await begin('Precision Archive')
+    const initial = identity(fetchTask.mock.calls[0]!)
+    expect(initial[0]).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+    expect(initial[1]).toMatch(/^\d+$/)
+    expect(Number(initial[1])).toBeLessThanOrEqual(100_000)
+    expect(fetchTask.mock.calls.map(identity)).toEqual([initial, initial, initial, initial])
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    await screen.findByRole('button', { name: 'Begin' })
+    const resumed = fetchTask.mock.calls.slice(4).map(identity)
+    expect(resumed).toHaveLength(2)
+    expect(resumed[0]![0]).toBe(initial[0])
+    expect(resumed[0]![1]).not.toBe(initial[1])
+    expect(resumed[1]).toEqual(resumed[0])
+  })
+
   it('pressing "1" while N-back runs triggers no page answer handler; Escape still pauses (R4, R3)', async () => {
     renderAt('/task/working_memory?judge=1')
     await begin('Memory Gauntlet')
