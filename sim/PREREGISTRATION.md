@@ -9,8 +9,10 @@ a generated matrix item with a planted difficulty shift.
 ## What is already known
 
 F1, the tuning family, was run before this page was written. All choices below were made knowing its
-results. In 150 F1 runs per condition near the margin, the gate accepted 4.0% and 3.3% of shifted
-templates; in 70 runs with no shift it accepted 98.6%. F1 results are therefore exploratory. **Only the
+results. In the full F1 run (seed 20261222, code at `dde9186`, 1,000 runs per shift), the gate accepted
+4.8% and 5.0% of templates at marginal shifts of -0.43 and +0.43 (one-sided upper bounds 6.1% and 6.3%),
+0.0% and 0.1% at -0.64 and +0.64 (upper bounds 0.3% and 0.5%), and 97.1% with no shift (lower bound
+96.1%). F1 would meet all three hypotheses below. Because the gate was tuned on F1, its results are exploratory. **Only the
 F2 run confirms or refutes the hypotheses.** F2's code is sealed by a hash (`sim/families/HELDOUT.sha256`)
 and no F2 result has been seen.
 
