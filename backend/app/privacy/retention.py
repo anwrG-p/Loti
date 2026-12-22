@@ -85,6 +85,14 @@ def purge_expired(
     report = {"files": 0, "kept": 0, "dropped": 0, "undated": 0, "removed_files": 0}
     if not directory.is_dir():
         return report
+    try:
+        with telemetry_lock(directory, on_wait=on_wait):
+            for left in directory.glob("*.jsonl.tmp"):  # a rewrite cut short: the original still stands
+                left.unlink(missing_ok=True)
+    except LockTimeout:
+        raise
+    except OSError as exc:
+        log.warning("retention could not remove a leftover file (%s)", type(exc).__name__)
     for path in sorted(directory.glob("*.jsonl")):
         # One file per lock hold, so ingest waits for one rewrite, not the whole sweep.
         try:

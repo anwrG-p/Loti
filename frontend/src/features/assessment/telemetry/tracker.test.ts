@@ -179,6 +179,36 @@ function full(i: number): TelemetryEvent {
   }
 }
 
+describe('a withdrawal the server did not confirm', () => {
+  const answer = async (_url: string, init?: RequestInit) => {
+    const { purpose, granted, age_band } = JSON.parse(String(init?.body))
+    return Response.json({ age_band, purposes: { [purpose]: granted } })
+  }
+  test('is sent with keepalive and again at the next start, until confirmed', async () => {
+    seedPair()
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    const storage = memStorage()
+    const offline = offlineFetch()
+    const first = new Tracker({ fetchFn: offline, storage })
+    expect(await first.choose({ telemetry: false, coach: false }, '18_plus')).toBe('failed')
+    expect(offline.mock.calls.every(([, init]) => init?.keepalive)).toBe(true)
+    first.destroy()
+
+    const online = vi.fn(answer)
+    const second = new Tracker({ fetchFn: online, storage })
+    await vi.waitFor(() => expect(storage.getItem('aura_withdraw_pending')).toBeNull())
+    expect(online.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toMatchObject([
+      { purpose: 'telemetry', granted: false, age_band: '18_plus' },
+      { purpose: 'coach', granted: false, age_band: '18_plus' },
+    ])
+    second.destroy()
+
+    const third = vi.fn(answer)
+    new Tracker({ fetchFn: third, storage }).destroy()
+    expect(third).not.toHaveBeenCalled()
+  })
+})
+
 const stored = (events: unknown) => ({ [KEY]: JSON.stringify(events) })
 
 // The server's reply to a batch it stored: 202 with {"accepted": <batch length>}.

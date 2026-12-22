@@ -4,6 +4,7 @@ import { usingMocks } from '../features/assessment/tasks/taskSource'
 import { tracker, type Consent } from '../features/assessment/telemetry/tracker'
 import { ConsentChoices } from '../features/flow/ConsentChoices'
 import { COACH_ENABLED } from '../features/loti/coachAdapter'
+import { deletePending } from '../features/privacy/identity'
 import { deleteMyData, downloadMyData, downloadServerData } from '../features/privacy/myData'
 
 const CONSENT_LINE: Record<Consent, string> = {
@@ -32,7 +33,7 @@ export default function PrivacyPage() {
   const { consent, coachConsent } = useSyncExternalStore(subscribeTracker, currentStatus)
   const [choosing, setChoosing] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const [deleted, setDeleted] = useState<'' | 'done' | 'failed'>('')
+  const [deleted, setDeleted] = useState<'' | 'done' | 'failed'>(() => (deletePending() ? 'failed' : ''))
   const here = useRef(true)
   useEffect(() => {
     here.current = true
@@ -73,8 +74,8 @@ export default function PrivacyPage() {
       {!choosing && (
         <p className="text-base text-ink-muted">
           {usingMocks()
-            ? 'This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.'
-            : 'The server keeps shared answers and chats for 30 days. Your ID and choices stay until you choose Delete my data.'}
+            ? 'This demo keeps results and choices on this device. Online, we keep answers and chats for about 30 days, if you agree. To erase them, choose Delete my data.'
+            : 'The server keeps shared answers and chats for about 30 days. Your ID and choices stay until you choose Delete my data.'}
         </p>
       )}
 

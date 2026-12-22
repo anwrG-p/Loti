@@ -5,6 +5,8 @@ export const usingMocks = () => import.meta.env.VITE_USE_MOCKS !== 'false'
 export const UID_KEY = 'aura_uid'
 export const TOKEN_KEY = 'aura_token'
 export const DELETE_KEY = 'aura_delete_pending'
+/** The age band of a refusal the server has not confirmed yet; the tracker sends it again. */
+export const WITHDRAW_KEY = 'aura_withdraw_pending'
 const UID = /^[A-Za-z0-9_-]{1,64}$/
 const TOKEN = /^[A-Za-z0-9_-]{43}$/
 
@@ -33,6 +35,7 @@ export function forgetUserId(): void {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(UID_KEY)
     localStorage.removeItem(DELETE_KEY)
+    localStorage.removeItem(WITHDRAW_KEY)
   } catch {
     // storage blocked: nothing was stored
   }
@@ -46,6 +49,12 @@ export function registeredId(): string | null {
   } catch {
     return null
   }
+}
+
+/** The user asked for deletion and the server has not confirmed it: send nothing more until it does. */
+export function deletePending(): boolean {
+  const id = usingMocks() ? null : registeredId()
+  return id !== null && localStorage.getItem(DELETE_KEY) === id
 }
 
 async function register(): Promise<string> {

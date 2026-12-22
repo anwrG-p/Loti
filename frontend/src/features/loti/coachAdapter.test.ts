@@ -1,6 +1,7 @@
 import { tracker } from '../assessment/telemetry/tracker'
 import { seedPair } from '../../tests/seedPair'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useLotiSession } from './lotiSession'
 import { CRISIS_MESSAGE, coachBrain, createCoachBrain, keywordCrisisGate } from './coachAdapter'
 import { scriptedBrain } from './scriptedBrain'
 import type { LotiContext } from './types'
@@ -95,6 +96,17 @@ describe('createCoachBrain: the crisis gate runs before any transport', () => {
     const res = await httpCoachTransport('how to focus?', { now: new Date(), hasGoalsThisYear: false, sessionsThisWeek: 1 }, [{ from: 'you', text: 'hi' }], mockFetch)
     expect(mockFetch).toHaveBeenCalledTimes(1)
     expect(res).toEqual({ id: 'loti_reply', text: 'Keep practicing focus!', choices: [], pose: 'talk' })
+  })
+
+  it('a demo chat never counts as shared', () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'true')
+    tracker.setCoachConsent(true)
+    useLotiSession.getState().begin({ id: 'q', text: 'demo question', choices: [] })
+    expect(useLotiSession.getState().current).not.toHaveProperty('shareable')
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    useLotiSession.getState().begin({ id: 'q', text: 'real question', choices: [] })
+    expect(useLotiSession.getState().current).toHaveProperty('shareable', true)
+    useLotiSession.getState().clear()
   })
 
   it('httpCoachTransport returns null on fetch error or 500', async () => {

@@ -40,7 +40,7 @@ test.describe('Page 13: Privacy (/privacy)', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/privacy', { waitUntil: 'networkidle' })
     await expect(page.getByTestId('consent-line')).toHaveText(NOT_CHOSEN)
-    await expect(page.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.')).toBeVisible()
+    await expect(page.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for about 30 days, if you agree. To erase them, choose Delete my data.')).toBeVisible()
     await expect(page.getByText(/JSON|receipt|never collected|SHA256/i)).toHaveCount(0)
     // The whole page fits above the fold, so every word in <main> counts.
     const words = await page.evaluate(() => (document.querySelector('main')?.innerText ?? '').split(/\s+/).filter(Boolean).length)

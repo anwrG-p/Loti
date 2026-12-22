@@ -1,4 +1,4 @@
-import { DELETE_KEY, forgetUserId, getUserId, registeredId, TOKEN_KEY, UID_KEY, usingMocks } from '../../privacy/identity'
+import { DELETE_KEY, deletePending, forgetUserId, getUserId, registeredId, TOKEN_KEY, UID_KEY, usingMocks, WITHDRAW_KEY } from '../../privacy/identity'
 import { isStale } from '../../privacy/crossTabPurge'
 import { hesitationJitter, nextErrorBurst } from './metrics'
 import { eventProblem, type Dimension, type TelemetryEvent, type TrialMeta } from './types'
@@ -189,6 +189,7 @@ export class Tracker {
     this.failures = 0
     this.notify()
     void this.flush()
+    this.retryWithdrawal()
   }
   private onOffline = () => {
     this.isOnline = false
@@ -248,6 +249,7 @@ export class Tracker {
       window.addEventListener('storage', this.onStorage)
     }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility)
+    this.retryWithdrawal()
   }
 
   private readConsent(key: string): Consent {
@@ -320,7 +322,7 @@ export class Tracker {
   }
 
   private canSend(): boolean {
-    return !usingMocks() && !this.deleting && this.consent === 'granted' && !isStale()
+    return !usingMocks() && !this.deleting && this.consent === 'granted' && !isStale() && !deletePending()
   }
 
   isDeleting(): boolean {
@@ -433,6 +435,37 @@ export class Tracker {
     return this.status
   }
 
+  private async saveConsent(user_id: string, purpose: ConsentPurpose, granted: boolean, age: string) {
+    const res = await this.request(user_id, '/v1/user/consent', {
+      keepalive: true, // a withdrawal must survive closing the page
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id, purpose, granted, age_band: age, policy_version: '1' }),
+    })
+    if (res.status === 409) return 'locked'
+    if (!res.ok) return 'failed'
+    const snapshot = await res.json()
+    return snapshot?.age_band === age && snapshot.purposes?.[purpose] === granted ? 'saved' : 'failed'
+  }
+
+  private withdrawing?: Promise<void>
+
+  // At start and when back online: a refusal the server never confirmed is sent again.
+  private retryWithdrawal(): void {
+    const age = this.store((s) => s.getItem(WITHDRAW_KEY))
+    const id = registeredId()
+    if (!age || !id || usingMocks() || this.deleting || deletePending()) return
+    const refused = (['telemetry', 'coach'] as const).filter(
+      (p) => this.store((s) => s.getItem(p === 'telemetry' ? CONSENT_KEY : COACH_CONSENT_KEY)) === 'denied',
+    )
+    this.withdrawing = Promise.all(refused.map((p) => this.saveConsent(id, p, false, age))).then(
+      (results) => {
+        if (!results.includes('failed')) this.store((s) => s.removeItem(WITHDRAW_KEY))
+      },
+      () => {}, // offline: the mark stays for the next try
+    )
+  }
+
   async choose(choice: Record<ConsentPurpose, boolean>, age: AgeBand): Promise<'saved' | 'locked' | 'failed'> {
     const telemetry = age !== 'under_16' && choice.telemetry
     const coach = age !== 'under_16' && choice.coach
@@ -440,21 +473,20 @@ export class Tracker {
     if (!telemetry) this.denyConsent()
     if (!coach) this.setCoachConsent(false)
     if (!usingMocks()) {
+      const markRefusal = () => {
+        if (!telemetry || !coach) this.store((s) => s.setItem(WITHDRAW_KEY, age))
+      }
+      markRefusal()
       try {
+        await this.withdrawing // an older refusal must not land after this choice
+        markRefusal() // that retry may have cleared the mark
         const user_id = await getUserId()
-        const save = async (purpose: ConsentPurpose, granted: boolean) => {
-          const res = await this.request(user_id, '/v1/user/consent', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ user_id, purpose, granted, age_band: age, policy_version: '1' }),
-          })
-          if (res.status === 409) return 'locked'
-          if (!res.ok) return 'failed'
-          const snapshot = await res.json()
-          return snapshot?.age_band === age && snapshot.purposes?.[purpose] === granted ? 'saved' : 'failed'
-        }
-        const results = await Promise.all([save('telemetry', telemetry), save('coach', coach)])
+        const results = await Promise.all([
+          this.saveConsent(user_id, 'telemetry', telemetry, age),
+          this.saveConsent(user_id, 'coach', coach, age),
+        ])
         if (user_id !== registeredId() || this.deleting) return 'failed'
+        if (!results.includes('failed')) this.store((s) => s.removeItem(WITHDRAW_KEY))
         if (results.includes('locked')) {
           this.denyConsent()
           this.setCoachConsent(false)

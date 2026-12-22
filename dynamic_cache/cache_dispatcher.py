@@ -997,6 +997,9 @@ class Dispatcher:
         except (ValueError, TypeError, AttributeError):
             return UserState()  # an unreadable registry only forgets what was served
 
+    def _expired(self, st: UserState, now: float) -> bool:
+        return bool(st.last) and now - st.last > self.retention_days * DAY_S
+
     def _state(self, key: str, now: float) -> UserState:
         """Called with the user held."""
         with self._lock:
@@ -1005,7 +1008,7 @@ class Dispatcher:
                 self._users.move_to_end(key)
         if st is None:
             st = self._read(self._path(key)) or UserState()
-        if st.last and now - st.last > self.retention_days * DAY_S:
+        if self._expired(st, now):
             st = UserState()  # idle past retention: start afresh (the next write replaces the file)
         with self._lock:
             self._users[key] = st
@@ -1128,7 +1131,7 @@ class Dispatcher:
             with self._held(key):
                 with self._lock:
                     st = self._users.get(key)
-                if st is not None:  # newer than the file
+                if st is not None and not self._expired(st, self.clock()):  # newer than the file
                     left = (doc or {}).get("unfinished_write")
                     return {**st.to_json(), **({"unfinished_write": left} if left is not None else {})}
         return doc

@@ -144,7 +144,7 @@ describe('Privacy (/privacy)', () => {
 
   it('says what is recorded in one plain sentence', () => {
     renderPage(<PrivacyPage />)
-    expect(screen.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.')).toBeInTheDocument()
+    expect(screen.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for about 30 days, if you agree. To erase them, choose Delete my data.')).toBeInTheDocument()
   })
 
   it('Delete my data asks first; Cancel keeps everything', () => {
@@ -260,7 +260,7 @@ describe('Privacy (/privacy)', () => {
     })
     const data = JSON.parse(text)
     expect(Object.keys(data.localStorage).sort()).toEqual(
-      ['synapsetwin_age_band', 'aura_delete_pending', CONSENT_KEY, COACH_CONSENT_KEY, GOALS_KEY, QUEUE_KEY, SESSIONS_KEY, UID_KEY, PREFS_KEY].sort(),
+      ['synapsetwin_age_band', 'aura_delete_pending', 'aura_withdraw_pending', CONSENT_KEY, COACH_CONSENT_KEY, GOALS_KEY, QUEUE_KEY, SESSIONS_KEY, UID_KEY, PREFS_KEY].sort(),
     )
     expect(data.localStorage[COACH_CONSENT_KEY]).toBe('granted')
     expect(data.coachConsent).toBe('granted')

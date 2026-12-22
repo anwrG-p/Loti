@@ -1,6 +1,6 @@
 import { isStale } from '../privacy/crossTabPurge'
 import { tracker } from '../assessment/telemetry/tracker'
-import { getUserId, usingMocks } from '../privacy/identity'
+import { deletePending, getUserId, usingMocks } from '../privacy/identity'
 import { scriptedBrain } from './scriptedBrain'
 import type { LotiBrain, LotiContext, LotiMessage } from './types'
 
@@ -83,7 +83,7 @@ const TURN_TIMEOUT_MS = 15_000
 
 /** Real HTTP transport to POST /v1/coach/chat. */
 export function httpCoachTransport(...args: Parameters<typeof sendTurn>): Promise<LotiMessage | null> {
-  if (usingMocks() || tracker.isDeleting() || isStale() || tracker.getStatus().coachConsent !== 'granted') return Promise.resolve(null)
+  if (usingMocks() || tracker.isDeleting() || deletePending() || isStale() || tracker.getStatus().coachConsent !== 'granted') return Promise.resolve(null)
   const turn = sendTurn(...args)
   outstanding.add(turn)
   return turn.finally(() => outstanding.delete(turn))
@@ -177,5 +177,6 @@ export const coachBrain = createCoachBrain({
   enabled: COACH_ENABLED,
   crisisGate: keywordCrisisGate,
   transport: httpCoachTransport,
-  consented: () => tracker.getStatus().coachConsent === 'granted',
+  // Demo turns never count as shared, so a later real session cannot send them.
+  consented: () => !usingMocks() && tracker.getStatus().coachConsent === 'granted',
 })

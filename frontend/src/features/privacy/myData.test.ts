@@ -65,6 +65,28 @@ describe('myData server privacy operations', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  it('blocked storage is never reported as deleted from the server', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
+    expect(await deleteMyData()).toBe(false)
+  })
+
+  it('after a failed delete nothing more is sent until the delete succeeds', async () => {
+    tracker.grantConsent()
+    tracker.setCoachConsent(true)
+    const request = vi.fn().mockRejectedValue(new TypeError('offline'))
+    vi.stubGlobal('fetch', request)
+    expect(await deleteMyData()).toBe(false)
+    request.mockClear()
+    const rec = new TrialRecorder({ user_id: 'test-user-123', session_id: 's', task_id: 't', dimension: 'working_memory', voice_opt_in: false })
+    rec.start(0)
+    tracker.push(rec.finish({ correct: true }))
+    await tracker.flush()
+    expect(await httpCoachTransport('hi', { now: new Date(), hasGoalsThisYear: false, sessionsThisWeek: 0 })).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+    request.mockResolvedValue(Response.json(deleted))
+    expect(await deleteMyData()).toBe(true)
+  })
+
   it('deleteMyData triggers server-side deletion when mocks are disabled', async () => {
     const fetchMock = vi.fn().mockResolvedValue(Response.json(deleted))
     vi.stubGlobal('fetch', fetchMock)

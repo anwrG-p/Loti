@@ -950,6 +950,17 @@ def test_forget_drops_memory_and_file(make, tmp_path):
     d.next_task("u1", schema_type="matrix")  # a fresh user: the seen filter is gone too
 
 
+def test_export_leaves_out_a_registry_idle_past_retention(make):
+    clock = Clock()
+    d = make(clock=clock, seed_source=lambda: 7)
+    d.next_task("u1", schema_type="matrix", session_id="s1")
+    d.flush()
+    assert d.export("u1")
+    d._path("u1").unlink()  # what the daily sweep does
+    clock.t += 31 * 86400
+    assert d.export("u1") is None
+
+
 def test_forget_raises_when_the_registry_file_cannot_be_removed(make, tmp_path, monkeypatch):
     # A locked file must fail the privacy delete (503 upstream), never report success.
     d = make(clock=Clock(), seed_source=lambda: 7)

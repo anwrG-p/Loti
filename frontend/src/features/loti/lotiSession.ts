@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { TaskSchemaType } from '../../types'
 import { tracker } from '../assessment/telemetry/tracker'
+import { usingMocks } from '../privacy/identity'
 import { sanitizeTarget } from '../insights/goals'
 import { isPillarId } from '../insights/pillars'
 import '../privacy/crossTabPurge' // drops a talk left from before a purge, before it is loaded here
@@ -20,7 +21,7 @@ export const MAX_TURNS = 200
 // No marker (including all legacy history) means local only.
 export type LotiTurn = { n: number; from: 'loti' | 'you'; text: string; shareable?: true }
 type OpenMessage = LotiMessage & { shareable?: true }
-const hasConsent = () => tracker.getStatus().coachConsent === 'granted'
+const hasConsent = () => !usingMocks() && tracker.getStatus().coachConsent === 'granted'
 
 /** The id the next turn gets. The open bubble on /coach uses it as its key, so it keeps its node. */
 export const nextTurnId = (turns: readonly LotiTurn[]): number => (turns.at(-1)?.n ?? -1) + 1

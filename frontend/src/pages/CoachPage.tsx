@@ -61,6 +61,13 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
     stop: stopVoice,
   } = useVoiceCoach()
 
+  // Browsers may send speech to an online service, so the mic needs the same permission as AI replies
+  // (never given under 16), and stops when it is withdrawn.
+  const canSpeak = coachConsent === 'granted'
+  useEffect(() => {
+    if (!canSpeak && (isListening || isPromptingMic)) stopVoice()
+  }, [canSpeak, isListening, isPromptingMic, stopVoice])
+
   const focusNext = useRef<'chips' | 'log' | 'input' | null>(null)
   const chipsRef = useRef<HTMLDivElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
@@ -321,7 +328,7 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
       {/* Free-text chat input form with live speech dictation */}
       <form onSubmit={handleSend} className="flex flex-col gap-1.5 pt-2">
         <div className="flex items-center gap-2">
-          <Button
+          {canSpeak && <Button
             type="button"
             variant={isListening ? 'primary' : 'secondary'}
             size="sm"
@@ -346,7 +353,7 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
             <span className="sr-only sm:not-sr-only sm:inline">
               {isPromptingMic ? 'Allow mic' : isListening ? 'Listening' : 'Speak'}
             </span>
-          </Button>
+          </Button>}
 
           <input
             ref={inputRef}
@@ -358,7 +365,7 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
                 ? 'Waiting for microphone permission in browser...'
                 : isListening
                   ? 'Listening to you speak...'
-                  : 'Ask Loti a question (or press Win + H)...'
+                  : 'Ask Loti a question...'
             }
             className="focus-ring flex-1 rounded-xl border border-border bg-surface px-4 py-2 text-base text-ink placeholder:text-ink-muted"
             aria-label="Message to Loti"
@@ -376,7 +383,7 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
           </div>
         )}
 
-        {micError && (
+        {canSpeak && micError && (
           <div role="alert" className="flex items-center justify-between rounded-lg border border-border bg-surface px-3 py-2 text-xs text-ink-muted">
             <p>{micError}</p>
             <button

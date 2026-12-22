@@ -266,6 +266,16 @@ describe('CoachPage (/coach)', () => {
     expect(screen.getByTestId('coach-consent-banner')).toBeInTheDocument()
   })
 
+  it('offers the microphone only while AI replies are allowed', () => {
+    renderAt()
+    const mic = () => screen.queryByRole('button', { name: 'Speak to Loti' })
+    expect(mic()).toBeNull()
+    act(() => tracker.setCoachConsent(true))
+    expect(mic()).toBeInTheDocument()
+    act(() => tracker.setCoachConsent(false))
+    expect(mic()).toBeNull()
+  })
+
   it('does not prompt again after a coach refusal', () => {
     tracker.setCoachConsent(false)
     renderAt('/coach', <CoachPage brain={createCoachBrain({ enabled: true, crisisGate: keywordCrisisGate })} />)
@@ -379,6 +389,7 @@ describe('CoachPage (/coach)', () => {
     })
 
     it('renders speech recognition mic button when supported', () => {
+      tracker.setCoachConsent(true)
       ;(window as unknown as Record<string, unknown>).SpeechRecognition = class {
         start = vi.fn()
         stop = vi.fn()
@@ -427,6 +438,7 @@ describe('CoachPage (/coach)', () => {
         }
       }
 
+      tracker.setCoachConsent(true)
       renderAt()
       const micBtn = screen.getByRole('button', { name: /speak to loti/i })
       await user.click(micBtn)

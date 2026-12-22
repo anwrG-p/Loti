@@ -82,6 +82,13 @@ def test_ignores_non_jsonl_files(tmp_path):
     assert (tmp_path / "notes.txt").read_text() == "keep me"
 
 
+def test_removes_a_rewrite_cut_short_and_keeps_the_original(tmp_path):
+    write(tmp_path / "u1.jsonl", [line(1)])
+    write(tmp_path / "u1.jsonl.tmp", [line(1)])
+    retention.purge_expired(tmp_path, days=30, now=NOW)
+    assert [p.name for p in tmp_path.glob("u1*")] == ["u1.jsonl"]
+
+
 def test_missing_dir_is_a_no_op(tmp_path):
     report = retention.purge_expired(tmp_path / "absent", days=30, now=NOW)
     assert report == {"files": 0, "kept": 0, "dropped": 0, "undated": 0, "removed_files": 0}

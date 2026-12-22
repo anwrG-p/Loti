@@ -2,7 +2,7 @@ import { PREFS_KEY, useDevicePrefs } from '../../state/devicePrefs'
 import { useAppStore } from '../../state/useAppStore'
 import { useEmilyStore } from '../../state/useEmilyStore'
 import { AGE_KEY, COACH_CONSENT_KEY, CONSENT_KEY, QUEUE_KEY, tracker } from '../assessment/telemetry/tracker'
-import { DELETE_KEY, forgetUserId, getUserId, registeredId, UID_KEY, usingMocks } from './identity'
+import { DELETE_KEY, forgetUserId, registeredId, UID_KEY, usingMocks, WITHDRAW_KEY } from './identity'
 import { GOALS_KEY, useGoalsStore } from '../insights/goals'
 import { SESSIONS_KEY, useSessionStore } from '../insights/sessionStore'
 import { coachSettled } from '../loti/coachAdapter'
@@ -19,7 +19,7 @@ import { followPurge, isStale, markPurged, writeShared } from './crossTabPurge'
    Excluded: the purge mark (crossTabPurge.ts), a random value that says nothing about the user, and
    the judge tool's sign-offs (cistac_ux_review_signoffs, HumanReviewGate), which hold
    reviewers' notes about the UI, not anything about the user. */
-export const LOCAL_KEYS = [SESSIONS_KEY, GOALS_KEY, AGE_KEY, DELETE_KEY, CONSENT_KEY, COACH_CONSENT_KEY, QUEUE_KEY, UID_KEY, PREFS_KEY] as const
+export const LOCAL_KEYS = [SESSIONS_KEY, GOALS_KEY, AGE_KEY, DELETE_KEY, WITHDRAW_KEY, CONSENT_KEY, COACH_CONSENT_KEY, QUEUE_KEY, UID_KEY, PREFS_KEY] as const
 
 // Storage can be blocked (reading it throws); a value that isn't JSON is kept as its raw string.
 function read(key: string): unknown {
@@ -83,10 +83,9 @@ export function downloadMyData(now = new Date()): void {
 }
 
 /** Downloads server-side telemetry and coach turns as JSONL if available. */
-export async function downloadServerData(userId?: string): Promise<boolean> {
-  if (usingMocks()) return false
+export async function downloadServerData(userId = registeredId()): Promise<boolean> {
+  if (usingMocks() || !userId) return false // never registered: the server holds nothing
   try {
-    userId ??= await getUserId()
     const res = await tracker.request(userId, `/v1/user/export?user_id=${encodeURIComponent(userId)}`)
     if (!res.ok) return false
     const blob = await res.blob()
@@ -123,6 +122,7 @@ export async function deleteMyData(stillHere = () => true): Promise<boolean> {
     }
     try {
       await coachSettled()
+      localStorage.getItem(UID_KEY) // throws when storage is blocked: then we can't tell what the server holds
       const userId = registeredId()
       if (userId) { // never registered: the server holds nothing, so only this device is cleared
         writeShared(DELETE_KEY, userId)
