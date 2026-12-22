@@ -62,3 +62,4 @@ out/
 # Fitted clusters (python -m clustering_engine.fit)
 models/clustering/
 docs/ui/screenshots/
+results/
