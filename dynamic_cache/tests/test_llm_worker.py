@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import re
 import threading
@@ -15,6 +16,7 @@ from ai_coach.llm_gemini import GeminiRunner
 from dynamic_cache import api
 from dynamic_cache import llm_worker as lw
 from dynamic_cache.cache_dispatcher import Dispatcher, schema_of, template_list_path
+from dynamic_cache.generators.matrix import radicals
 from dynamic_cache.generators import TASK_ID_RE, generate, validate_payload
 from dynamic_cache.llm_worker import LlmPoolWorker, VariantArchive
 
@@ -53,7 +55,12 @@ class FakeGemini:
 
 
 def params(schema: str, level: float, seed: int) -> dict:
+    """Procedural params at the level; for matrix, the seed-th item with the level's radicals."""
     options = {"inks": "classic"} if schema == "stroop" else {}
+    if schema == "matrix":
+        want = radicals(lw.reference("neutral", schema, level))
+        items = (generate(schema, level, s) for s in itertools.count())
+        return next(itertools.islice((i for i in items if radicals(i) == want), seed, None))["params"]
     return generate(schema, level, seed, **options)["params"]
 
 
@@ -217,6 +224,18 @@ def test_a_wrong_relational_answer_is_caught_by_the_solver(setup):
     d, worker, _ = setup(reply([flip_first_relational_answer(params("relational", 0.5, 4))]))
     worker.run_once()
     assert worker.stats["rejected_solver"] == 1 and worker.stats["offered"] == 0
+
+
+@pytest.mark.parametrize("level", [0.1, 0.5, 0.8, 1.0])
+def test_a_matrix_variant_no_control_can_match_is_rejected(level):
+    ref = lw.reference("neutral", "matrix", level)
+    others = [p for s in range(1, 400) if radicals(p := generate("matrix", level, s)) != radicals(ref)]
+    assert len(others) < 300  # the reference is typical: over a quarter of the level's items match it
+    if level == 1.0:  # every procedural item has three permutation rules: borrow one with fewer
+        assert not others
+        others = [p for s in range(1, 400) if radicals(p := generate("matrix", 0.8, s))["n_dist"] < 3]
+    payload, reason, _ = lw.check_variant("matrix", others[0]["params"], ref, "abcdef")
+    assert payload is None and reason == "shape"
 
 
 def test_a_wrong_matrix_answer_is_caught_by_the_solver(setup):

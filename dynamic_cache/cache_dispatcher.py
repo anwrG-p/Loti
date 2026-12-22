@@ -1085,7 +1085,7 @@ class Dispatcher:
                 self._dirty.pop(key, None)
                 if st is not None:
                     for rec in st.sessions.values():
-                        self._replays.pop(rec["task_id"], None)
+                        self._replays.pop(rec.get("task_id"), None)  # a damaged record must not stop a delete
             if isinstance(self.trials, TelemetryTrials):
                 self.trials.forget(key)
             with self._io_lock:

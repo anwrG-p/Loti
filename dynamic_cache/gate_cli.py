@@ -4,11 +4,11 @@ import argparse
 import json
 import os
 import sys
+import time
 from collections import Counter, defaultdict
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from calib.gate import replay_gate
 from .cache_dispatcher import (
@@ -19,15 +19,26 @@ _BACKEND = str(Path(__file__).resolve().parents[1] / "backend")
 if _BACKEND not in sys.path:
     sys.path.append(_BACKEND)
 
+from app.privacy.retention import configured_days  # noqa: E402
 from app.privacy.telemetry_store import telemetry_lock  # noqa: E402
 from brain_twin_jepa.telemetry_io import EventsTooLarge, read_events  # noqa: E402
 
 
+def _started(path):
+    """When each undecided template's study began, as the last run saw it."""
+    try:
+        return dict(json.loads(path.read_text(encoding="utf-8")).get("started") or {})
+    except (OSError, ValueError):
+        return {}
+
+
 def run(*, dry_run=False, looks=(200, 400, 600)):
     path = template_list_path()
+    started, max_age = _started(path), configured_days() * 86400
     accepted, rejected = map(set, read_template_lists(path))
     rows, missing = defaultdict(list), defaultdict(Counter)
-    # shortcut: telemetry is kept 30 days, so older pairs are lost and a slow study must raise retention first.
+    # shortcut: a study must end within the telemetry retention (RETENTION_DAYS). Past it the oldest answers are
+    # deleted, and testing the same look again on other pairs would add chances to accept: no decision then.
     for registry in sorted(default_registry_dir().glob("*.json")):
         person = registry.stem
         if not KEY_RE.fullmatch(person):
@@ -51,7 +62,12 @@ def run(*, dry_run=False, looks=(200, 400, 600)):
                 continue
             answers.setdefault(task_id, (received, not error))
 
+        used = set()
         for template, pair in pairs:
+            started[template] = min(started.get(template, pair["at"]), pair["at"])
+            if pair["variant"] in used:
+                continue  # the same content again, weeks later: its first answer is already counted
+            used.add(pair["variant"])
             variant, control = answers.get(pair["variant"]), answers.get(pair["control"])
             if variant is None or control is None:
                 arm = "both" if variant is None and control is None else "variant" if variant is None else "control"
@@ -64,11 +80,15 @@ def run(*, dry_run=False, looks=(200, 400, 600)):
         if not dry_run:
             accepted, rejected = map(set, read_template_lists(path))
 
-        changed = False
         for template in sorted((rows.keys() | missing.keys()) - accepted - rejected):
             complete = sorted(rows[template], key=lambda row: row[0])
             people = [row[1] for row in complete]
-            # Serving keeps learners near a common success rate, so the common offset cancels in the difference.
+            if time.time() - started[template] > max_age:
+                print(f"{template} complete={len(complete)} decision=none: the study outlived the telemetry "
+                      "retention. Raise RETENTION_DAYS and start again with a new prompt version.")
+                continue
+            # The gate tests the marginal shift: the difference between the two arms' overall accuracies, in
+            # logits. That needs no per-person offset, even when learners differ in success rate.
             zeros = [0.0] * len(complete)
             result = replay_gate([row[2] for row in complete], [row[3] for row in complete],
                                  zeros, zeros, people, looks=looks)
@@ -82,18 +102,13 @@ def run(*, dry_run=False, looks=(200, 400, 600)):
                   f"decision={result.decision} delta={result.delta} CI={ci}")
             if result.decision in ("accept", "reject"):
                 (accepted if result.decision == "accept" else rejected).add(template)
-                changed = True
 
-        if changed and not dry_run:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
-                temp_path = Path(tmp.name)
-                try:
-                    json.dump({"accepted": sorted(accepted), "rejected": sorted(rejected)}, tmp)
-                    tmp.close()
-                    os.replace(temp_path, path)
-                finally:
-                    tmp.close()
-                    temp_path.unlink(missing_ok=True)
+        if not dry_run and started:
+            open_studies = {k: v for k, v in started.items() if k not in accepted | rejected}
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"accepted": sorted(accepted), "rejected": sorted(rejected),
+                                       "started": open_studies}), encoding="utf-8")
+            os.replace(tmp, path)
 
 
 def main():

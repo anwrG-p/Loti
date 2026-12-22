@@ -75,6 +75,7 @@ from .bloom import DAY_S, TTL_DAYS
 from .cache_dispatcher import ARCHETYPE_OPTIONS, LLM_SOURCE, NEUTRAL, Dispatcher, Entry, task_template, template_lists, theta_level
 from .generators import DIMENSION_OF, TASK_ID_RE, generate, schema_problems, validate_payload
 from .generators._common import canonical_json
+from .generators.matrix import radicals
 from .generators.relational import BLOCKED as RELATIONAL_BLOCKED
 from .generators.relational import _token as procedural_token
 from .generators.stroop import INK_PRESETS
@@ -264,9 +265,14 @@ class Budget:
 
 @lru_cache(maxsize=64)
 def _reference(archetype: str, schema_type: str, level: float) -> str:
-    """The procedural payload at this level (seed 0), as JSON: the shape every variant must have."""
+    """The procedural payload at this level, as JSON: the shape every variant must have. Seed 0, or for
+    matrix the first seed with the level's typical radicals, so that a matching control is common."""
     options = ARCHETYPE_OPTIONS.get(archetype, ARCHETYPE_OPTIONS[NEUTRAL]).get(schema_type, {})
-    return json.dumps(generate(schema_type, level, 0, **options))
+    for seed in range(1000):
+        payload = generate(schema_type, level, seed, **options)
+        if schema_type != "matrix" or (r := radicals(payload))["n_dist"] == round(level * r["n_vary"]):
+            return json.dumps(payload)
+    raise RuntimeError(f"no typical {schema_type} reference at level {level}")
 
 
 def reference(archetype: str, schema_type: str, level: float) -> dict:
@@ -361,7 +367,8 @@ def _rules(schema_type: str, ref: dict, theta: float) -> str:
     return (
         "3x3 matrix reasoning. cells: 9 glyphs row by row, the last one null (the missing cell). "
         f"Exactly {vary} of shape, count and color change within the grid, each by a row rule: the same along "
-        "each row, a progression of count along each row, or every row a permutation of the same three values. "
+        "each row, a progression of count along each row, or a permutation (every row the same three values, in an "
+        f"order that differs between rows). Exactly {radicals(ref)['n_dist']} of them use the permutation rule. "
         "Colour never changes alone. Glyphs keep rotation_deg 0 (a triangle may turn by 90, 180 or 270 when the "
         f"shape never changes). options: exactly {len(p['options'])} distinct glyphs, exactly one of which "
         "completes every rule; no two options differ by colour alone. answer = the index of that option. "
@@ -462,6 +469,8 @@ def shape_problems(schema_type: str, params: dict, ref: dict) -> list[str]:
             out.append("the missing cell is not where the UI expects it")
         if len(varying(params)) != len(varying(r)):
             out.append("number of varying attributes differs from the level's")
+        elif radicals({"params": params}) != radicals(ref):  # else no procedural control would match it
+            out.append("number of permutation rules differs from the level's")
         if varying(params) == ["color"]:
             out.append("colour is the only varying attribute (FE-12)")
     return out

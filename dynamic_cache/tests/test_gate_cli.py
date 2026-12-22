@@ -96,10 +96,22 @@ def test_gate_replays_dispatcher_pairs_and_keeps_final_decisions(tmp_path, monke
     assert "matrix:eeeeee complete=40" in preview and "decision=accept delta=0.0" in preview
     assert "matrix:ffffff complete=40" in preview and "decision=reject" in preview
     assert not path.exists()
+    # An undecided run records when the study began; once that is older than the retention, no decision.
+    gate_cli.run(looks=(80,))
+    assert "decision=continue" in capsys.readouterr().out
+    doc = json.loads(path.read_text())
+    assert doc["accepted"] == doc["rejected"] == [] and set(doc["started"]) == {"matrix:eeeeee", "matrix:ffffff"}
+    old = {k: v - 31 * 86400 for k, v in doc["started"].items()}
+    path.write_text(json.dumps({**doc, "started": old}))
+    gate_cli.run(looks=(40,))
+    assert capsys.readouterr().out.count("outlived the telemetry retention") == 2
+    assert json.loads(path.read_text()) == {**doc, "started": old}
+    path.unlink()
+
     gate_cli.run(looks=(40,))
     assert capsys.readouterr().out == preview
     saved = path.read_bytes()
-    assert json.loads(saved) == {"accepted": ["matrix:eeeeee"], "rejected": ["matrix:ffffff"]}
+    assert json.loads(saved) == {"accepted": ["matrix:eeeeee"], "rejected": ["matrix:ffffff"], "started": {}}
 
     def unexpected(*args, **kwargs):
         raise AssertionError("final templates must never be replayed")
