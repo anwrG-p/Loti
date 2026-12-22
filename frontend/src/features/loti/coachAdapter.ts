@@ -1,6 +1,6 @@
 import { isStale } from '../privacy/crossTabPurge'
 import { tracker } from '../assessment/telemetry/tracker'
-import { getUserId } from '../assessment/tasks/taskSource'
+import { getUserId, usingMocks } from '../privacy/identity'
 import { scriptedBrain } from './scriptedBrain'
 import type { LotiBrain, LotiContext, LotiMessage } from './types'
 
@@ -83,7 +83,7 @@ const TURN_TIMEOUT_MS = 15_000
 
 /** Real HTTP transport to POST /v1/coach/chat. */
 export function httpCoachTransport(...args: Parameters<typeof sendTurn>): Promise<LotiMessage | null> {
-  if (tracker.isDeleting() || isStale()) return Promise.resolve(null)
+  if (usingMocks() || tracker.isDeleting() || isStale() || tracker.getStatus().coachConsent !== 'granted') return Promise.resolve(null)
   const turn = sendTurn(...args)
   outstanding.add(turn)
   return turn.finally(() => outstanding.delete(turn))
@@ -96,18 +96,20 @@ async function sendTurn(
   fetchFn: typeof fetch = (url, init) => fetch(url, init),
 ): Promise<LotiMessage | null> {
   try {
-    const res = await fetchFn('/v1/coach/chat', {
+    const user_id = await getUserId()
+    if (tracker.getStatus().coachConsent !== 'granted') return null
+    const res = await tracker.request(user_id, '/v1/coach/chat', {
       method: 'POST',
       signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        user_id: getUserId(),
+        user_id,
         message: text,
         kind: 'typed',
         anomaly_flag: _ctx.recentAnomaly || undefined,
         transcript: transcript.map((t) => ({ from: t.from, text: t.text })).slice(-10),
       }),
-    })
+    }, fetchFn)
     if (!res.ok) return null
     const data = (await res.json()) as { message?: { id?: string; text?: string; choices?: unknown[]; pose?: string } }
     if (data?.message && typeof data.message.text === 'string') {

@@ -109,6 +109,8 @@ async function openConsent(page: Page, info: TestInfo, theme: string) {
   const sheet = page.getByRole('dialog')
   // R4 and rule 14: no client id in this build, so no sign-in step and nothing Google-shaped.
   await expect(sheet.getByRole('heading', { name: 'Your choices' })).toBeFocused()
+  await expect(sheet.getByRole('radio', { checked: true })).toHaveCount(0)
+  await sheet.getByLabel('16 to 17').check()
   // Consent per purpose (research #6): two equal switches, both off until chosen.
   for (const name of ['Save my answers to improve my training', "Let Loti use AI to reply when it's available"])
     await expect(sheet.getByRole('switch', { name })).toHaveAttribute('aria-checked', 'false')

@@ -1,3 +1,4 @@
+import { seedPair } from './seedPair'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -120,14 +121,15 @@ describe('UI telemetry goes through the Tracker', () => {
     expect(screen.queryByRole('button', { name: /^Change$/ })).not.toBeInTheDocument()
   })
 
-  it('"Change" reveals the two equal switches, set to what holds now, and Done records both', () => {
+  it('"Change" reveals the two equal switches, set to what holds now, and Done records both', async () => {
     statusWith('granted')
-    const choose = vi.spyOn(tracker, 'choose').mockImplementation(() => {})
+    const choose = vi.spyOn(tracker, 'choose').mockResolvedValue('saved')
     renderPrivacy()
     const toggle = screen.getByRole('button', { name: /^Change$/ })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByLabelText('16 to 17'))
     const save = screen.getByRole('switch', { name: 'Save my answers to improve my training' })
     const ai = screen.getByRole('switch', { name: "Let Loti use AI to reply when it's available" })
     expect(save).toHaveAttribute('aria-checked', 'true')
@@ -136,8 +138,8 @@ describe('UI telemetry goes through the Tracker', () => {
     fireEvent.click(save)
     fireEvent.click(ai)
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
-    expect(choose).toHaveBeenCalledExactlyOnceWith({ telemetry: false, coach: true })
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(choose).toHaveBeenCalledExactlyOnceWith({ telemetry: false, coach: true }, '16_17')
+    await waitFor(() => expect(screen.queryByRole('switch')).not.toBeInTheDocument())
   })
 
   it('the privacy purge resets consent, so nothing is sent until the user accepts again', () => {
@@ -175,7 +177,7 @@ describe('UI telemetry goes through the Tracker', () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ deleted_events: 0, deleted_chat_turns: 0, deleted_files: 0 })))
     vi.spyOn(tracker, 'clear').mockReturnValue(0)
-    localStorage.setItem('aura_uid', 'old-anonymous-id')
+    seedPair('old-anonymous-id')
     render(
       <MemoryRouter>
         <PrivacyPage />

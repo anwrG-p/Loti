@@ -290,7 +290,8 @@ describe('CoachPage (/coach)', () => {
       await user.click(screen.getByRole('button', { name: 'Send' }))
     }
     await send('private question')
-    await user.click(screen.getByRole('button', { name: 'Enable AI replies' }))
+    expect(screen.getByRole('link', { name: 'Choose in Privacy' })).toHaveAttribute('href', '/privacy')
+    await act(async () => { await tracker.choose({ coach: true, telemetry: false }, '18_plus') })
     await send('I want to hurt myself')
     await send('shared question')
     expect(transport).toHaveBeenCalledTimes(1)

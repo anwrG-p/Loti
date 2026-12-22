@@ -1,3 +1,4 @@
+import { markPurged } from '../privacy/crossTabPurge'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
@@ -11,6 +12,7 @@ afterEach(() => {
   useGoalsStore.getState().clearGoals()
   useSessionStore.getState().clearSessions()
   localStorage.clear()
+  markPurged()
 })
 
 describe('useLotiActions setGoal', () => {

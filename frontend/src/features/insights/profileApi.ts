@@ -1,4 +1,5 @@
-import { getUserId, usingMocks } from '../assessment/tasks/taskSource'
+import { getUserId, usingMocks } from '../privacy/identity'
+import { tracker } from '../assessment/telemetry/tracker'
 import type { PillarId, PillarScore } from './pillars'
 import { PILLAR_IDS } from './pillars'
 
@@ -39,13 +40,14 @@ export type ProfileResponse = {
 }
 
 export async function fetchProfile(
-  userId = getUserId(),
+  userId?: string,
   h = 1,
-  fetchFn: (url: string) => Promise<Response> = fetch,
+  fetchFn?: (url: string, init?: RequestInit) => Promise<Response>,
 ): Promise<ProfileResponse | null> {
   if (usingMocks()) return null
   try {
-    const res = await fetchFn(`/v1/dashboard/profile?user_id=${encodeURIComponent(userId)}&h=${h}`)
+    userId ??= await getUserId()
+    const res = await tracker.request(userId, `/v1/dashboard/profile?user_id=${encodeURIComponent(userId)}&h=${h}`, {}, fetchFn)
     if (!res.ok) return null
     return (await res.json()) as ProfileResponse
   } catch {
@@ -54,8 +56,8 @@ export async function fetchProfile(
 }
 
 export async function fetchCollaborationScore(
-  userId = getUserId(),
-  fetchFn: (url: string) => Promise<Response> = fetch,
+  userId?: string,
+  fetchFn?: (url: string, init?: RequestInit) => Promise<Response>,
 ): Promise<CollaborationData | null> {
   if (usingMocks()) {
     return {
@@ -80,7 +82,8 @@ export async function fetchCollaborationScore(
     }
   }
   try {
-    const res = await fetchFn(`/v1/coach/collaboration-score?user_id=${encodeURIComponent(userId)}`)
+    userId ??= await getUserId()
+    const res = await tracker.request(userId, `/v1/coach/collaboration-score?user_id=${encodeURIComponent(userId)}`, {}, fetchFn)
     if (!res.ok) return null
     return (await res.json()) as CollaborationData
   } catch {

@@ -71,7 +71,7 @@ describe('Wave 1 & Wave 2 Pages & Design System Unit Suite', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Privacy' }, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByTestId('consent-line')).toBeInTheDocument()
-    expect(screen.getByText('We record answer timing and accuracy only. No camera, no microphone.')).toBeInTheDocument()
+    expect(screen.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete my data' })).toBeInTheDocument()
     expect(screen.queryByText(/JSON|receipt|never collected/i)).toBeNull()
   })

@@ -1,3 +1,4 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { HumanReviewGate } from '../components/dev/HumanReviewGate'
@@ -8,6 +9,7 @@ describe('Designer / Evaluator UX Review Gate Suite', () => {
   beforeEach(() => {
     useEmilyStore.getState().reset()
     localStorage.clear()
+    markPurged()
     vi.restoreAllMocks()
   })
 

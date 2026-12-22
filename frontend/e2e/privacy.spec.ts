@@ -40,7 +40,7 @@ test.describe('Page 13: Privacy (/privacy)', () => {
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto('/privacy', { waitUntil: 'networkidle' })
     await expect(page.getByTestId('consent-line')).toHaveText(NOT_CHOSEN)
-    await expect(page.getByText('We record answer timing and accuracy only. No camera, no microphone.')).toBeVisible()
+    await expect(page.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.')).toBeVisible()
     await expect(page.getByText(/JSON|receipt|never collected|SHA256/i)).toHaveCount(0)
     // The whole page fits above the fold, so every word in <main> counts.
     const words = await page.evaluate(() => (document.querySelector('main')?.innerText ?? '').split(/\s+/).filter(Boolean).length)
@@ -53,6 +53,7 @@ test.describe('Page 13: Privacy (/privacy)', () => {
   test('Choose shows the two purposes as equal switches; each line follows its choice', async ({ page }) => {
     await page.goto('/privacy', { waitUntil: 'networkidle' })
     await page.getByRole('button', { name: 'Choose' }).click()
+    await page.getByLabel('18 or over').check()
     const save = page.getByRole('switch', { name: 'Save my answers to improve my training' })
     const ai = page.getByRole('switch', { name: "Let Loti use AI to reply when it's available" })
     expect(await save.getAttribute('class')).toBe(await ai.getAttribute('class'))
@@ -66,28 +67,32 @@ test.describe('Page 13: Privacy (/privacy)', () => {
     await expect(page.getByTestId('consent-line')).toHaveText('Your answers are kept on this device only.')
     await expect(page.getByTestId('coach-line')).toHaveText("Loti may use AI to reply when it's available.")
     await page.getByRole('button', { name: 'Change' }).click()
+    await page.getByLabel('18 or over').check()
     await page.getByRole('switch', { name: 'Save my answers to improve my training' }).click()
     await page.getByRole('button', { name: 'Done' }).click()
     await expect(page.getByTestId('consent-line')).toHaveText('Your answers are saved.')
   })
 
-  test('a device with only the v1 consent stored reads as answers saved, AI replies not chosen', async ({ page }) => {
+  test('a device with only the v1 consent stored needs a new choice', async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem('synapsetwin_consent_v1', 'granted'))
     await page.goto('/privacy', { waitUntil: 'networkidle' })
-    await expect(page.getByTestId('consent-line')).toHaveText('Your answers are saved.')
+    await expect(page.getByTestId('consent-line')).toHaveText(NOT_CHOSEN)
     await expect(page.getByTestId('coach-line')).toHaveText('AI replies from Loti: not chosen yet.')
   })
 
   test('Export my data downloads one JSON file with every device key', async ({ page }) => {
     await page.goto('/privacy', { waitUntil: 'networkidle' })
     await page.getByRole('button', { name: 'Choose' }).click()
+    await page.getByLabel('18 or over').check()
     await page.getByRole('button', { name: 'Done' }).click()
     const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export my data' }).click()])
     expect(download.suggestedFilename()).toMatch(/^my-data-\d{4}-\d{2}-\d{2}\.json$/)
     const file = await download.path()
     const data = JSON.parse(await readFile(file, 'utf8'))
     expect(Object.keys(data.localStorage).sort()).toEqual([
+      'aura_delete_pending',
       'aura_uid',
+      'synapsetwin_age_band',
       'synapsetwin_consent_coach_v2',
       'synapsetwin_consent_v1',
       'synapsetwin_goals_v1',

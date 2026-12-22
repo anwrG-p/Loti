@@ -37,7 +37,7 @@ export default function ResultsPage() {
   const scores = useMemo(() => (latest ? pillarScores(latest.inputs) : null), [latest])
 
   if (!scores) return <Navigate to="/" replace />
-  const blurred = consent === 'pending'
+  const blurred = sheet || consent === 'pending'
 
   return (
     <div className="mx-auto flex max-w-xl flex-col items-center gap-5 pt-2 pb-6 text-center sm:gap-6 sm:pt-4 sm:pb-12">

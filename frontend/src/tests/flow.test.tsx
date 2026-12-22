@@ -1,3 +1,4 @@
+import { seedPair } from './seedPair'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -42,7 +43,7 @@ vi.mock('../features/assessment/ExerciseHost', () => ({
     }, [])
     const begin = () => {
       setRunning(true)
-      const r = new TrialRecorder({ user_id: getUserId(), session_id: 's', task_id: id, dimension: 'pattern_induction', voice_opt_in: false })
+      const r = new TrialRecorder({ user_id: 'u1', session_id: 's', task_id: id, dimension: 'pattern_induction', voice_opt_in: false })
       r.start(0)
       tracker.push(r.finish({ correct: !(stub.wrongOnFirstAttempt && id === stub.tasks[0]), meta: META[schemaType] }))
     }
@@ -64,12 +65,17 @@ let fetchFn: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   vi.stubEnv('VITE_USE_MOCKS', 'false') // ExerciseHost is stubbed, the queue and consent flow are real.
+  seedPair()
   useAppStore.getState().resetDemoState()
   useSessionStore.getState().clearSessions()
   tracker.resetConsent()
   tracker.clear()
   Object.assign(stub, { failing: null, wrongOnFirstAttempt: false, tasks: [] })
   fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (_url === '/v1/user/consent') {
+      const { age_band, purpose, granted } = JSON.parse(String(init?.body))
+      return Response.json({ age_band, purposes: { [purpose]: granted } })
+    }
     const n = (JSON.parse(String(init?.body)) as unknown[]).length
     return new Response(JSON.stringify({ accepted: n }), { status: 200 })
   })
@@ -215,6 +221,7 @@ describe('/results', () => {
   it('one message, two equal switches (both off), one primary "Continue" (research #6, R3, rule 14)', async () => {
     await runBaseline()
     fireEvent.click(screen.getByRole('button', { name: 'See my results' }))
+    fireEvent.click(screen.getByLabelText('16 to 17'))
     const sheet = screen.getByRole('dialog', { name: 'Your choices' })
     const switches = within(sheet).getAllByRole('switch')
     expect(switches.map((s) => s.textContent)).toEqual(['Save my answers to improve my training', "Let Loti use AI to reply when it's available"])
@@ -234,10 +241,11 @@ describe('/results', () => {
   it('AI replies on, answers off: nothing is sent, and each purpose keeps its own choice', async () => {
     await runBaseline()
     fireEvent.click(screen.getByRole('button', { name: 'See my results' }))
+    fireEvent.click(screen.getByLabelText('16 to 17'))
     fireEvent.click(screen.getByRole('switch', { name: "Let Loti use AI to reply when it's available" }))
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Continue' })))
     expect(tracker.getStatus()).toMatchObject({ consent: 'denied', coachConsent: 'granted', queuedCount: 0 })
-    expect(fetchFn).not.toHaveBeenCalled()
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(['/v1/user/consent', '/v1/user/consent'])
     expect(radar()).toHaveAttribute('data-blurred', 'false')
   })
 
@@ -245,18 +253,19 @@ describe('/results', () => {
     await runBaseline()
     fireEvent.click(screen.getByRole('button', { name: 'See my results' }))
     expect(screen.getByRole('heading', { name: 'Your choices' })).toHaveFocus()
-    expect(screen.getByText('We record answer timing and accuracy only. No camera, no microphone.')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('16 to 17'))
+    expect(screen.getByText('You can play with both choices off.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'How we handle your data' })).toHaveAttribute('href', '/privacy')
     fireEvent.click(screen.getByRole('switch', { name: 'Save my answers to improve my training' }))
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Continue' })))
 
-    expect(fetchFn).toHaveBeenCalledTimes(1)
-    const [url, init] = fetchFn.mock.calls[0] as [string, RequestInit]
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(['/v1/user/consent', '/v1/user/consent', '/v1/telemetry/event'])
+    const [url, init] = fetchFn.mock.calls[2] as [string, RequestInit]
     expect(url).toBe('/v1/telemetry/event')
     expect(init.method).toBe('POST')
     const sent = JSON.parse(String(init.body)) as TelemetryEvent[]
     expect(sent).toHaveLength(6)
-    expect(new Set(sent.map((e) => e.user_id))).toEqual(new Set([getUserId()]))
+    expect(new Set(sent.map((e) => e.user_id))).toEqual(new Set([await getUserId()]))
     expect(tracker.getStatus()).toMatchObject({ consent: 'granted', coachConsent: 'denied', queuedCount: 0 })
 
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -272,14 +281,52 @@ describe('/results', () => {
   it('Continue with both off sends nothing, clears the buffer, and still shows the results', async () => {
     await runBaseline()
     fireEvent.click(screen.getByRole('button', { name: 'See my results' }))
+    fireEvent.click(screen.getByLabelText('16 to 17'))
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Continue' })))
     expect(tracker.getStatus()).toMatchObject({ consent: 'denied', coachConsent: 'denied', queuedCount: 0 })
-    expect(fetchFn).not.toHaveBeenCalled()
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(['/v1/user/consent', '/v1/user/consent'])
     expect(radar()).toHaveAttribute('data-blurred', 'false')
     // The real scores: measured pillars show a number, the others "Not measured yet", never a fake value.
     const table = screen.getByRole('table', { name: 'Your five skills, out of 100' })
     expect(within(table).getByRole('row', { name: /^Focus & Strategy 100 · likely \d+–100$/ })).toBeInTheDocument()
     expect(within(table).getByRole('row', { name: 'Mental Agility Not measured yet' })).toBeInTheDocument()
+  })
+
+  it('under 16 has no switches and records only two refusals before showing results', async () => {
+    await runBaseline()
+    fireEvent.click(screen.getByRole('button', { name: 'See my results' }))
+    const group = screen.getByRole('group', { name: 'How old are you?' })
+    expect(within(group).queryByRole('radio', { checked: true })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Under 16'))
+    expect(screen.queryByRole('switch')).toBeNull()
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Continue' })))
+    expect(fetchFn.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual(
+      ['telemetry', 'coach'].map((purpose) => ['/v1/user/consent', {
+        user_id: 'u1', purpose, granted: false, age_band: 'under_16', policy_version: '1',
+      }]),
+    )
+    expect(tracker.getStatus()).toMatchObject({ consent: 'denied', coachConsent: 'denied', queuedCount: 0 })
+    expect(radar()).toHaveAttribute('data-blurred', 'false')
+  })
+
+  it('a failed grant stays off and a locked age shows a single explanation', async () => {
+    await runBaseline()
+    fireEvent.click(screen.getByRole('button', { name: 'See my results' }))
+    fireEvent.click(screen.getByLabelText('18 or over'))
+    const save = screen.getByRole('switch', { name: 'Save my answers to improve my training' })
+    fireEvent.click(save)
+    fetchFn.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const submit = screen.getByRole('button', { name: 'Continue' })
+    await act(async () => void fireEvent.click(submit))
+    expect(screen.getByRole('alert')).toHaveTextContent(/try again/i)
+    expect(save).toHaveAttribute('aria-checked', 'false')
+    expect(tracker.getStatus().consent).toBe('pending')
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(['/v1/user/consent', '/v1/user/consent'])
+    fetchFn.mockResolvedValue(new Response(null, { status: 409 }))
+    await act(async () => void fireEvent.click(submit))
+    expect(screen.getByRole('alert')).toHaveTextContent(/older age group/)
+    expect(screen.queryByRole('switch')).toBeNull()
   })
 
   it('closing the sheet keeps the results blurred', async () => {

@@ -1,14 +1,14 @@
 import { PREFS_KEY, useDevicePrefs } from '../../state/devicePrefs'
 import { useAppStore } from '../../state/useAppStore'
 import { useEmilyStore } from '../../state/useEmilyStore'
-import { COACH_CONSENT_KEY, CONSENT_KEY, QUEUE_KEY, tracker } from '../assessment/telemetry/tracker'
-import { forgetUserId, getUserId, UID_KEY, usingMocks } from '../assessment/tasks/taskSource'
+import { AGE_KEY, COACH_CONSENT_KEY, CONSENT_KEY, QUEUE_KEY, tracker } from '../assessment/telemetry/tracker'
+import { DELETE_KEY, forgetUserId, getUserId, registeredId, UID_KEY, usingMocks } from './identity'
 import { GOALS_KEY, useGoalsStore } from '../insights/goals'
 import { SESSIONS_KEY, useSessionStore } from '../insights/sessionStore'
 import { coachSettled } from '../loti/coachAdapter'
 import { useLotiSession, type LotiTalk } from '../loti/lotiSession'
 import { clearRecentAnomaly } from '../loti/lotiContext'
-import { followPurge, isStale, markPurged } from './crossTabPurge'
+import { followPurge, isStale, markPurged, writeShared } from './crossTabPurge'
 
 /* Everything this device holds about the user, for "Export my data" and "Delete my data":
    sessions, goals, the two consent choices (saving answers, AI replies from Loti; each 'granted' |
@@ -19,7 +19,7 @@ import { followPurge, isStale, markPurged } from './crossTabPurge'
    Excluded: the purge mark (crossTabPurge.ts), a random value that says nothing about the user, and
    the judge tool's sign-offs (cistac_ux_review_signoffs, HumanReviewGate), which hold
    reviewers' notes about the UI, not anything about the user. */
-export const LOCAL_KEYS = [SESSIONS_KEY, GOALS_KEY, CONSENT_KEY, COACH_CONSENT_KEY, QUEUE_KEY, UID_KEY, PREFS_KEY] as const
+export const LOCAL_KEYS = [SESSIONS_KEY, GOALS_KEY, AGE_KEY, DELETE_KEY, CONSENT_KEY, COACH_CONSENT_KEY, QUEUE_KEY, UID_KEY, PREFS_KEY] as const
 
 // Storage can be blocked (reading it throws); a value that isn't JSON is kept as its raw string.
 function read(key: string): unknown {
@@ -83,10 +83,11 @@ export function downloadMyData(now = new Date()): void {
 }
 
 /** Downloads server-side telemetry and coach turns as JSONL if available. */
-export async function downloadServerData(userId = getUserId()): Promise<boolean> {
+export async function downloadServerData(userId?: string): Promise<boolean> {
   if (usingMocks()) return false
   try {
-    const res = await fetch(`/v1/user/export?user_id=${encodeURIComponent(userId)}`)
+    userId ??= await getUserId()
+    const res = await tracker.request(userId, `/v1/user/export?user_id=${encodeURIComponent(userId)}`)
     if (!res.ok) return false
     const blob = await res.blob()
     if (typeof URL !== 'undefined' && URL.createObjectURL && typeof document !== 'undefined') {
@@ -108,15 +109,13 @@ export async function downloadServerData(userId = getUserId()): Promise<boolean>
 /* The privacy purge: deletes user telemetry and task registries on the server (when connected),
    then purges local queued answers, both consent choices, the anonymous id, sessions, goals,
    Loti's talk, the mood prefs with any mood correction, and the profile (sign-out).
-   Returns false, and removes nothing, when the server delete fails: the anonymous id is the only
-   handle on the server copy, so forgetting it would leave that copy undeletable.
+   Keep the pair for retries on storage and network failures. A 401 invalidates it.
    stillHere: whether the page that asked is still open. If not, an exercise may have started under the
    old id while the server answered, so this tab reloads as the others do. */
 export async function deleteMyData(stillHere = () => true): Promise<boolean> {
   if (isStale()) return false // about to reload
   // In a demo an existing id might be the only handle on a previous real session.
   if (!usingMocks()) {
-    const userId = getUserId()
     try {
       await tracker.pauseForDelete()
     } catch {
@@ -124,12 +123,16 @@ export async function deleteMyData(stillHere = () => true): Promise<boolean> {
     }
     try {
       await coachSettled()
-      const res = await fetch(`/v1/user/telemetry?user_id=${encodeURIComponent(userId)}`, { method: 'DELETE' })
-      if (!res.ok) return false
-      const body = await res.json()
-      if (!['deleted_events', 'deleted_chat_turns', 'deleted_files'].every(
-        (key) => Number.isSafeInteger(body?.[key]) && body[key] >= 0,
-      )) return false
+      const userId = registeredId()
+      if (userId) { // never registered: the server holds nothing, so only this device is cleared
+        writeShared(DELETE_KEY, userId)
+        const res = await tracker.request(userId, `/v1/user/telemetry?user_id=${encodeURIComponent(userId)}`, { method: 'DELETE' })
+        if (!res.ok) return false
+        const body = await res.json()
+        if (!['deleted_events', 'deleted_chat_turns', 'deleted_files'].every(
+          (key) => Number.isSafeInteger(body?.[key]) && body[key] >= 0,
+        )) return false
+      }
       if (isStale()) return true // another tab finished the same delete: what is stored now is newer
       markPurged()
       forgetUserId()

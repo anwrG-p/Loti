@@ -47,12 +47,16 @@ export function ExerciseHost({ schemaType, attempt, onDone, onBlockEnd, onBlockS
   useEffect(() => {
     let live = true
     setRun(null)
-    const userId = getUserId()
-    const session = getSessionId(userId)
-    const fetchNo = ++fetchCount
-    // The same session and attempt always get the same task back, so a repeated request costs nothing.
-    fetchNextTask(userId, attempt, { schemaType, sessionId: session }).then(
-      (fetched) => {
+    const load = async () => {
+      const userId = await getUserId()
+      const session = getSessionId(userId)
+      const fetchNo = ++fetchCount
+      // The same session and attempt always get the same task back, so a repeated request costs nothing.
+      const fetched = await fetchNextTask(userId, attempt, { schemaType, sessionId: session })
+      return { fetched, userId, session, fetchNo }
+    }
+    load().then(
+      ({ fetched, userId, session, fetchNo }) => {
         if (!live) return
         // Mock fixtures reuse one task_id per schema; a session token plus the page-load fetch
         // counter keeps task_id and item_id unique per run, across remounts and reloads (R3).

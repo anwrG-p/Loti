@@ -1,11 +1,13 @@
 import { newId } from '../../../utils/newId'
-import { isStale } from '../../privacy/crossTabPurge'
+import { usingMocks } from '../../privacy/identity'
+import { tracker } from '../telemetry/tracker'
+export { usingMocks, getUserId, forgetUserId, UID_KEY } from '../../privacy/identity'
 import { useDevicePrefs } from '../../../state/devicePrefs'
 import type { Dimension, SchemaType, StroopParams, TaskPayload } from '../telemetry/types'
 import fixtures from './fixtures.json'
 import { toCvdSafe } from './Stroop'
 
-type FetchFn = (url: string) => Promise<Response>
+type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
 const FIXTURES = fixtures as TaskPayload[]
 // Every schema the UI can play; `satisfies` makes a schema added to the union fail to compile here.
@@ -32,7 +34,6 @@ const DIMENSIONS: readonly Dimension[] = [
 ]
 // 48 so `${task_id}:${trial_index}` (trial_meta.item_id) fits the server's 64-char meta string limit.
 const TASK_ID = /^[\w:.-]{1,48}$/
-const UID = /^[A-Za-z0-9_-]{1,64}$/
 
 // Envelope check only: a payload the telemetry server would reject never starts a task.
 // ponytail: params is only checked to be an object; a malformed shape is caught by SkipOnError.
@@ -48,9 +49,6 @@ function validTask(x: unknown): x is TaskPayload {
     t.params !== null
   )
 }
-
-// Read per call (not at module load) so tests can stubEnv; mocks are on unless explicitly 'false'.
-export const usingMocks = () => import.meta.env.VITE_USE_MOCKS !== 'false'
 
 // Both entry points share the page-load session, so their attempts share a counter.
 let attemptCount = 0
@@ -81,14 +79,13 @@ export async function fetchNextTask(
     if (!task) throw new Error(`no task fixture for seq ${seq}`)
     return inks(task)
   }
-  const fetchFn = opts.fetchFn ?? ((url: string) => fetch(url))
   const base = `/v1/tasks/next?user_id=${encodeURIComponent(userId)}${cvd ? '&inks=cvd_safe' : ''}`
   const extras: string[] = []
   if (opts.schemaType) extras.push(`schema_type=${encodeURIComponent(opts.schemaType)}`)
   if (opts.sessionId) extras.push(`session_id=${encodeURIComponent(opts.sessionId)}`)
   if (seq > 0 || opts.sessionId) extras.push(`seq=${seq}`)
 
-  const res = await fetchFn(extras.length > 0 ? `${base}&${extras.join('&')}` : base)
+  const res = await tracker.request(userId, extras.length > 0 ? `${base}&${extras.join('&')}` : base, {}, opts.fetchFn)
   if (!res.ok) {
     if (res.status === 413) throw new Error('GET /v1/tasks/next failed: HTTP 413 (telemetry too large)')
     if (res.status === 422) throw new Error('GET /v1/tasks/next failed: HTTP 422 (invalid parameters)')
@@ -106,32 +103,3 @@ export async function fetchNextTask(
 }
 
 export { newId }
-
-export const UID_KEY = 'aura_uid'
-// Used only when storage is unavailable or this tab is stale, so the id is still stable for the page load.
-let memoryUserId: string | null = null
-
-// Anonymous per-browser id.
-export function getUserId(): string {
-  if (isStale()) return (memoryUserId ??= newId()) // about to reload: never touch the ids after the purge
-  try {
-    const existing = localStorage.getItem(UID_KEY)
-    // A tampered or legacy value would get every telemetry event rejected, so replace it.
-    if (existing && UID.test(existing)) return existing
-    const id = newId()
-    localStorage.setItem(UID_KEY, id)
-    return id
-  } catch {
-    return (memoryUserId ??= newId())
-  }
-}
-
-// Privacy purge: later telemetry gets a new anonymous id, unlinked from the purged one.
-export function forgetUserId(): void {
-  memoryUserId = null
-  try {
-    localStorage.removeItem(UID_KEY)
-  } catch {
-    // storage blocked: nothing was stored
-  }
-}

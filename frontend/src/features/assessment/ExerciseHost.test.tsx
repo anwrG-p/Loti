@@ -1,3 +1,4 @@
+import { seedPair } from '../../tests/seedPair'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ExerciseHost } from './ExerciseHost'
@@ -51,7 +52,7 @@ test('an answer pushes an event whose dimension comes from the task payload (R1)
   expect(pushed).toHaveLength(1)
   expect(pushed[0]).toMatchObject({
     dimension: stroop.dimension,
-    user_id: getUserId(),
+    user_id: await getUserId(),
     voice_opt_in: false,
     trial_index: 0,
   })
@@ -107,17 +108,20 @@ test('a remount with the same attempt still gets a new task_id (page remounts re
 
 test('unmounting during an in-flight fetch never calls onError and never renders the task', async () => {
   vi.stubEnv('VITE_USE_MOCKS', 'false')
+  seedPair()
   const pending: ((r: Response) => void)[] = []
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => void pending.push(resolve))))
   const errSpy = vi.spyOn(console, 'error')
   const onError = vi.fn()
 
   const failing = render(host(0, onError))
+  await waitFor(() => expect(pending).toHaveLength(1))
   failing.unmount()
   await act(async () => pending[0]!(new Response('', { status: 503 })))
   expect(onError).not.toHaveBeenCalled()
 
   const loading = render(host(1, onError))
+  await waitFor(() => expect(pending).toHaveLength(2))
   loading.unmount()
   await act(async () => pending[1]!(new Response(JSON.stringify(stroop), { status: 200 })))
   expect(screen.queryByRole('region', { name: 'Color Clash' })).toBeNull()
@@ -127,6 +131,7 @@ test('unmounting during an in-flight fetch never calls onError and never renders
 
 test('real mode keeps the generator task_id and reports a failed fetch through onError', async () => {
   vi.stubEnv('VITE_USE_MOCKS', 'false')
+  seedPair()
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => new Response(JSON.stringify({ ...stroop, task_id: 'gen-42' }), { status: 200 })),

@@ -1,5 +1,7 @@
+import { seedPair, auth, token } from '../../tests/seedPair'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
-import { deleteMyData, downloadServerData } from './myData'
+import { TOKEN_KEY, UID_KEY, DELETE_KEY } from './identity'
+import { collectMyData, deleteMyData, downloadServerData } from './myData'
 import { tracker, TrialRecorder } from '../assessment/telemetry/tracker'
 import { RECENT_ANOMALY_KEY } from '../loti/lotiContext'
 import { httpCoachTransport } from '../loti/coachAdapter'
@@ -16,7 +18,7 @@ describe('myData server privacy operations', () => {
   beforeEach(() => {
     markPurged() // storage was cleared between tests: start each under its own mark
     vi.stubEnv('VITE_USE_MOCKS', 'false')
-    localStorage.setItem('aura_uid', 'test-user-123')
+    seedPair('test-user-123')
   })
 
   afterEach(() => {
@@ -27,6 +29,40 @@ describe('myData server privacy operations', () => {
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     localStorage.clear()
+    markPurged()
+  })
+
+  it('simultaneous first uses replace a legacy id with one registration', async () => {
+    localStorage.removeItem(TOKEN_KEY)
+    const request = vi.fn().mockResolvedValue(Response.json({ user_id: 'new-id', token }, { status: 201 }))
+    vi.stubGlobal('fetch', request)
+    expect(await Promise.all([getUserId(), getUserId()])).toEqual(['new-id', 'new-id'])
+    expect(await getUserId()).toBe('new-id')
+    expect(request).toHaveBeenCalledExactlyOnceWith('/v1/user/register', { method: 'POST' })
+    expect(localStorage.getItem(TOKEN_KEY) === token).toBe(true)
+  })
+
+  it('keeps the pair after 503, including a late 401, until DELETE succeeds', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json(deleted))
+    vi.stubGlobal('fetch', request)
+    expect(await deleteMyData()).toBe(false)
+    expect(await downloadServerData()).toBe(false)
+    expect(localStorage.getItem(UID_KEY)).toBe('test-user-123')
+    expect(localStorage.getItem(TOKEN_KEY) === token).toBe(true)
+    expect(await deleteMyData()).toBe(true)
+    for (const key of [UID_KEY, TOKEN_KEY, DELETE_KEY]) expect(localStorage.getItem(key)).toBeNull()
+  })
+
+  it('a device that never registered is cleared without calling the server', async () => {
+    localStorage.removeItem(TOKEN_KEY)
+    localStorage.removeItem(UID_KEY)
+    const request = vi.fn().mockRejectedValue(new TypeError('offline'))
+    vi.stubGlobal('fetch', request)
+    expect(await deleteMyData()).toBe(true)
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('deleteMyData triggers server-side deletion when mocks are disabled', async () => {
@@ -37,7 +73,7 @@ describe('myData server privacy operations', () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/v1/user/telemetry?user_id=test-user-123'),
-      expect.objectContaining({ method: 'DELETE' }),
+      expect.objectContaining({ method: 'DELETE', ...auth }),
     )
     expect(tracker.getStatus().consent).toBe('pending')
   })
@@ -119,6 +155,7 @@ describe('myData server privacy operations', () => {
     const coach = vi.fn().mockReturnValue(turn)
     const request = vi.fn().mockResolvedValue(Response.json(deleted))
     vi.stubGlobal('fetch', request)
+    tracker.setCoachConsent(true)
     const reply = httpCoachTransport('hello', { now: 0 } as never, [], coach)
     const purge = deleteMyData()
     await new Promise((resolve) => setTimeout(resolve))
@@ -136,6 +173,48 @@ describe('myData server privacy operations', () => {
     rec.start(i)
     return rec.finish({ correct: true })
   }
+  it('401 discards the whole queue and ignores late answers from the old exercise', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ user_id: 'next', token }, { status: 201 }))
+    vi.stubGlobal('fetch', request)
+    tracker.push(trial())
+    await downloadServerData()
+    expect(tracker.getStatus().queuedCount).toBe(0)
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
+    expect(request).toHaveBeenCalledOnce()
+    expect(await getUserId()).toBe('next')
+    tracker.push(trial(1))
+    expect(tracker.getStatus().queuedCount).toBe(0)
+  })
+
+  it('withdrawal stops both sends immediately, even on failure, and can be retried', async () => {
+    tracker.grantConsent()
+    tracker.setCoachConsent(true)
+    tracker.push(trial())
+    const request = vi.fn().mockRejectedValue(new TypeError('offline'))
+    vi.stubGlobal('fetch', request)
+    const off = { telemetry: false, coach: false }
+    const saving = tracker.choose(off, '18_plus')
+    expect(tracker.getStatus()).toMatchObject({ consent: 'denied', coachConsent: 'denied', queuedCount: 0 })
+    tracker.flushBeacon()
+    expect(await saving).toBe('failed')
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['/v1/user/consent', '/v1/user/consent'])
+    request.mockImplementation(async () => Response.json({ age_band: '18_plus', purposes: off }))
+    expect(await tracker.choose(off, '18_plus')).toBe('saved')
+  })
+
+  it.each(['telemetry', 'coach'])('403 revokes only %s', async (purpose) => {
+    tracker.grantConsent()
+    tracker.setCoachConsent(true)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: { code: purpose + '_consent_required' } }, { status: 403 })))
+    await downloadServerData()
+    expect(tracker.getStatus()).toMatchObject({
+      consent: purpose === 'telemetry' ? 'denied' : 'granted',
+      coachConsent: purpose === 'coach' ? 'denied' : 'granted',
+    })
+  })
+
   // 40 n-back trials: enough for saveRun to score.
   const run = () => Array.from({ length: 40 }, (_, i) => {
     const e = trial(i)
@@ -161,6 +240,7 @@ describe('myData server privacy operations', () => {
 
     // The purge, with no event delivered here, and what the other tab stored after it.
     localStorage.clear()
+    markPurged()
     localStorage.setItem(PURGE_KEY, 'another-tab')
     const after = { ...localStorage }
     tracker.push(trial(2))
@@ -173,7 +253,7 @@ describe('myData server privacy operations', () => {
     tracker.flushBeacon()
     useGoalsStore.getState().setBase('memory', 50)
     useDevicePrefs.getState().setCvdSafe(true)
-    getUserId()
+    await expect(getUserId()).rejects.toThrow()
     expect(saveRun(run())).toBe(false)
     expect(await httpCoachTransport('hello', { now: 0 } as never, [], request)).toBeNull()
     expect(await deleteMyData()).toBe(false)
@@ -255,9 +335,11 @@ describe('myData server privacy operations', () => {
     )
     vi.stubGlobal('fetch', fetchMock)
 
+    expect(JSON.stringify(collectMyData()).includes(token)).toBe(false)
     const success = await downloadServerData('test-user-123')
+    expect(fetchMock.mock.calls.some(([url]) => url.includes(token))).toBe(false)
     expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining('/v1/user/export?user_id=test-user-123'),
+      expect.stringContaining('/v1/user/export?user_id=test-user-123'), auth,
     )
     expect(success).toBe(true)
   })

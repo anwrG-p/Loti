@@ -1,3 +1,4 @@
+import { seedPair, auth } from '../../tests/seedPair'
 import { describe, expect, it, vi } from 'vitest'
 import { fetchProfile, profileToPillars, type ProfileResponse } from './profileApi'
 
@@ -9,6 +10,7 @@ describe('profileApi', () => {
 
   it('fetches profile in real mode', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
     const mockData: ProfileResponse = {
       user_id: 'u1',
       status: 'ok',
@@ -24,7 +26,7 @@ describe('profileApi', () => {
     }
     const fetchFn = vi.fn(async () => new Response(JSON.stringify(mockData), { status: 200 }))
     const res = await fetchProfile('u1', 1, fetchFn)
-    expect(fetchFn).toHaveBeenCalledWith('/v1/dashboard/profile?user_id=u1&h=1')
+    expect(fetchFn).toHaveBeenCalledWith('/v1/dashboard/profile?user_id=u1&h=1', auth)
     expect(res).toEqual(mockData)
 
     const pillars = profileToPillars(res!)!
@@ -36,6 +38,7 @@ describe('profileApi', () => {
 
   it('handles server error gracefully', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
     const fetchFn = vi.fn(async () => new Response('error', { status: 503 }))
     const res = await fetchProfile('u1', 1, fetchFn)
     expect(res).toBeNull()

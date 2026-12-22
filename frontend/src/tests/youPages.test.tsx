@@ -115,34 +115,36 @@ describe('Privacy (/privacy)', () => {
     expect(screen.getByTestId('consent-line')).toHaveTextContent('Not chosen yet')
   })
 
-  it('Choose opens two equal switches (both off); Done records both and updates the lines', () => {
+  it('Choose opens two equal switches (both off); Done records both and updates the lines', async () => {
     const grant = vi.spyOn(tracker, 'grantConsent')
     const deny = vi.spyOn(tracker, 'denyConsent')
     renderPage(<PrivacyPage />)
     fireEvent.click(screen.getByRole('button', { name: 'Choose' }))
+    fireEvent.click(screen.getByLabelText('18 or over'))
     const save = screen.getByRole('switch', { name: 'Save my answers to improve my training' })
     const ai = screen.getByRole('switch', { name: "Let Loti use AI to reply when it's available" })
     expect(save.className).toBe(ai.className) // equal weight (R3)
     expect(save).toHaveAttribute('aria-checked', 'false')
     expect(ai).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(save)
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Done' })))
     expect(grant).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('consent-line')).toHaveTextContent('Your answers are saved.')
     expect(screen.getByTestId('coach-line')).toHaveTextContent('Loti uses scripted replies only.')
     expect(screen.queryByRole('switch')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(screen.getByLabelText('18 or over'))
     expect(screen.getByRole('switch', { name: 'Save my answers to improve my training' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('switch', { name: 'Save my answers to improve my training' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Done' })))
     expect(deny).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('consent-line')).toHaveTextContent('Your answers are kept on this device only.')
   })
 
   it('says what is recorded in one plain sentence', () => {
     renderPage(<PrivacyPage />)
-    expect(screen.getByText('We record answer timing and accuracy only. No camera, no microphone.')).toBeInTheDocument()
+    expect(screen.getByText('This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.')).toBeInTheDocument()
   })
 
   it('Delete my data asks first; Cancel keeps everything', () => {
@@ -258,7 +260,7 @@ describe('Privacy (/privacy)', () => {
     })
     const data = JSON.parse(text)
     expect(Object.keys(data.localStorage).sort()).toEqual(
-      [CONSENT_KEY, COACH_CONSENT_KEY, GOALS_KEY, QUEUE_KEY, SESSIONS_KEY, UID_KEY, PREFS_KEY].sort(),
+      ['synapsetwin_age_band', 'aura_delete_pending', CONSENT_KEY, COACH_CONSENT_KEY, GOALS_KEY, QUEUE_KEY, SESSIONS_KEY, UID_KEY, PREFS_KEY].sort(),
     )
     expect(data.localStorage[COACH_CONSENT_KEY]).toBe('granted')
     expect(data.coachConsent).toBe('granted')

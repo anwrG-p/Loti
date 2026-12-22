@@ -1,3 +1,4 @@
+import { seedPair } from './seedPair'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -49,10 +50,10 @@ describe('the mood never leaves the device (ADR 0002)', () => {
       const n = (JSON.parse(String(init?.body)) as unknown[]).length
       return new Response(JSON.stringify({ accepted: n }), { status: 200 })
     })
-    const storage = new Map<string, string>([['synapsetwin_consent_v1', 'granted']])
+    seedPair('u')
+    const storage = new Map<string, string>([['synapsetwin_age_band', '18_plus'], ['synapsetwin_consent_v1', 'granted']])
     const tracker = new Tracker({
       fetchFn,
-      beacon: vi.fn(),
       storage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => void storage.set(k, v), removeItem: (k) => void storage.delete(k) },
     })
     tracker.push(event as TelemetryEvent)

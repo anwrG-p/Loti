@@ -1,9 +1,15 @@
+import { tracker } from '../assessment/telemetry/tracker'
+import { seedPair } from '../../tests/seedPair'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CRISIS_MESSAGE, coachBrain, createCoachBrain, keywordCrisisGate } from './coachAdapter'
 import { scriptedBrain } from './scriptedBrain'
 import type { LotiContext } from './types'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  tracker.resetConsent()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
 
 const ctx: LotiContext = { now: new Date('2026-10-28T15:00:00'), hasGoalsThisYear: true, sessionsThisWeek: 0 }
 
@@ -74,6 +80,9 @@ describe('createCoachBrain: the crisis gate runs before any transport', () => {
   })
 
   it('httpCoachTransport sends transcript to /v1/coach/chat and parses response', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
+    tracker.setCoachConsent(true)
     const { httpCoachTransport } = await import('./coachAdapter')
     const mockFetch = vi.fn(async () => ({
       ok: true,
@@ -89,6 +98,9 @@ describe('createCoachBrain: the crisis gate runs before any transport', () => {
   })
 
   it('httpCoachTransport returns null on fetch error or 500', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
+    tracker.setCoachConsent(true)
     const { httpCoachTransport } = await import('./coachAdapter')
     const mockFetch = vi.fn(async () => ({ ok: false, status: 500 })) as unknown as typeof fetch
     const res = await httpCoachTransport('hello', { now: new Date(), hasGoalsThisYear: false, sessionsThisWeek: 1 }, [], mockFetch)

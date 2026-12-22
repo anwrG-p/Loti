@@ -1,3 +1,4 @@
+import { DELETE_KEY, forgetUserId, getUserId, registeredId, TOKEN_KEY, UID_KEY, usingMocks } from '../../privacy/identity'
 import { isStale } from '../../privacy/crossTabPurge'
 import { hesitationJitter, nextErrorBurst } from './metrics'
 import { eventProblem, type Dimension, type TelemetryEvent, type TrialMeta } from './types'
@@ -89,18 +90,14 @@ type TrackerOpts = {
   batchSize?: number
   maxBuffer?: number
   fetchFn?: (url: string, init?: RequestInit) => Promise<Response>
-  beacon?: (url: string, data: Blob) => boolean
   storage?: StorageLike | null
 }
 
 // R3: pending = not asked yet (events are held on the device), granted = send, denied = keep nothing.
 export type Consent = 'pending' | 'granted' | 'denied'
 
-/* Consent per purpose (research #6), two separate choices of equal weight:
-   - consent: "Save my answers to improve my training", the telemetry this tracker sends. Stored
-     under the v1 key exactly as before, so a stored v1 'granted' still means purpose 1 granted.
-   - coachConsent: "Let Loti use AI to reply", the coach LLM path. Its own key; absent (every v1
-     device) means not chosen. It gates nothing in the tracker; the coach adapter reads it. */
+export type AgeBand = 'under_16' | '16_17' | '18_plus'
+export const AGE_KEY = 'synapsetwin_age_band'
 export type ConsentPurpose = 'telemetry' | 'coach'
 
 export type TrackerStatus = {
@@ -121,8 +118,6 @@ const CONSENT_KEY = 'synapsetwin_consent_v1'
 // Purpose 2 (the coach LLM): 'granted' or 'denied'; absent means not chosen.
 const OLD_COACH_CONSENT_KEY = 'synapsetwin_consent_coach_v1'
 const COACH_CONSENT_KEY = 'synapsetwin_consent_coach_v2'
-// Same switch as taskSource. Importing it here would cycle through Stroop and useTimedTrials.
-const usingMocks = () => import.meta.env.VITE_USE_MOCKS !== 'false'
 // The privacy page's export and delete read these (features/privacy/myData.ts).
 export { STORAGE_KEY as QUEUE_KEY, CONSENT_KEY, COACH_CONSENT_KEY }
 const asConsent = (v: string | null | undefined): Consent =>
@@ -167,7 +162,6 @@ export class Tracker {
   private batchSize: number
   private maxBuffer: number
   private fetchFn: (url: string, init?: RequestInit) => Promise<Response>
-  private beacon?: (url: string, data: Blob) => boolean
   private storage: StorageLike | null
   private buffer: TelemetryEvent[] = []
   private inFlight?: Promise<void>
@@ -208,18 +202,19 @@ export class Tracker {
     // While pending, the queue only disappears elsewhere through a purge (clear()); without this,
     // this tab would write its held, purged events back and send them after a later accept.
     // ponytail: while granted, tabs still share one queue key last-writer-wins, as before.
+    if (e.key === TOKEN_KEY && !e.newValue && !usingMocks()) this.clear()
     const purged = this.store((s) => s.getItem(STORAGE_KEY)) == null
     if ((e.key === STORAGE_KEY || e.key === null) && this.consent === 'pending' && purged && this.buffer.length)
       this.clear()
-    if (e.key === COACH_CONSENT_KEY || e.key === null) {
-      const coach = asConsent(this.store((s) => s.getItem(COACH_CONSENT_KEY)))
+    if (e.key === COACH_CONSENT_KEY || e.key === AGE_KEY || e.key === null) {
+      const coach = this.readConsent(COACH_CONSENT_KEY)
       if (coach !== this.coachConsent) {
         this.coachConsent = coach
         this.notify()
       }
     }
-    if (e.key !== CONSENT_KEY && e.key !== null) return
-    const next = asConsent(this.store((s) => s.getItem(CONSENT_KEY)))
+    if (e.key !== CONSENT_KEY && e.key !== AGE_KEY && e.key !== null) return
+    const next = this.readConsent(CONSENT_KEY)
     if (next === this.consent) return
     this.consent = next
     this.schedule()
@@ -235,25 +230,13 @@ export class Tracker {
     this.batchSize = opts.batchSize ?? 20
     this.maxBuffer = opts.maxBuffer ?? 500
     this.fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init))
-    this.beacon =
-      opts.beacon ??
-      (typeof navigator !== 'undefined' && navigator.sendBeacon
-        ? navigator.sendBeacon.bind(navigator)
-        : undefined)
     this.storage = opts.storage === undefined ? defaultStorage() : opts.storage
     this.flushMs = opts.flushMs ?? 2000
     this.maxBackoffMs = opts.maxBackoffMs ?? 60_000
     this.store((s) => s.removeItem(OLD_STORAGE_KEY))
-    this.consent = asConsent(this.store((s) => s.getItem(CONSENT_KEY)))
-    this.coachConsent = asConsent(this.store((s) => s.getItem(COACH_CONSENT_KEY)))
-    this.store((s) => {
-      // v1 could grant automatically on send. Only an explicit refusal survives migration.
-      if (this.coachConsent === 'pending' && s.getItem(OLD_COACH_CONSENT_KEY) === 'denied') {
-        this.coachConsent = 'denied'
-        s.setItem(COACH_CONSENT_KEY, 'denied')
-      }
-      s.removeItem(OLD_COACH_CONSENT_KEY)
-    })
+    this.consent = this.readConsent(CONSENT_KEY)
+    this.coachConsent = this.readConsent(COACH_CONSENT_KEY)
+    this.store((s) => s.removeItem(OLD_COACH_CONSENT_KEY))
     // Read before restoring: a restored full batch flushes at once, and only if granted.
     if (this.consent === 'denied') this.store((s) => s.removeItem(STORAGE_KEY))
     else this.add(this.restore())
@@ -267,6 +250,37 @@ export class Tracker {
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility)
   }
 
+  private readConsent(key: string): Consent {
+    return this.store((s) => {
+      const raw = s.getItem(AGE_KEY)
+      // Local demo choices never authorize a later real upload.
+      const age = usingMocks() ? raw?.split('demo:')[1] : raw
+      if (!usingMocks() && !registeredId()) return 'pending'
+      if (age === 'under_16') return 'denied'
+      if (age !== '16_17' && age !== '18_plus') return 'pending'
+      return asConsent(s.getItem(key))
+    }) ?? 'pending'
+  }
+
+  async request(userId: string, url: string, init: RequestInit = {}, send = this.fetchFn): Promise<Response> {
+    const token = localStorage.getItem(TOKEN_KEY)
+    if (usingMocks() || isStale() || !token || localStorage.getItem(UID_KEY) !== userId)
+      throw new Error('Device registration required.')
+    const res = await send(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } })
+    if (isStale() || localStorage.getItem(TOKEN_KEY) !== token) return res
+    // After a partial deletion only DELETE still accepts this token.
+    if (res.status === 401 && (init.method === 'DELETE' || localStorage.getItem(DELETE_KEY) !== userId)) {
+      forgetUserId()
+      this.resetConsent()
+      this.clear()
+    } else if (res.status === 403) {
+      const code = (await res.json().catch(() => null))?.detail?.code
+      if (code === 'telemetry_consent_required') this.denyConsent()
+      if (code === 'coach_consent_required') this.setCoachConsent(false)
+    }
+    return res
+  }
+
   push(e: TelemetryEvent): void {
     const [valid] = this.validOnly([e])
     if (!valid) return this.notify() // dropped and counted; it was never recorded
@@ -275,7 +289,7 @@ export class Tracker {
     if (this.consent === 'denied') {
       this.droppedCount++
       this.notify()
-    } else if (!usingMocks() && !isStale()) this.add([valid]) // demo trials must never enter a later real upload
+    } else if (!usingMocks() && valid.user_id === registeredId()) this.add([valid]) // demo trials must never enter a later real upload
     for (const l of this.eventListeners) safely(() => l(valid))
   }
 
@@ -324,11 +338,11 @@ export class Tracker {
     this.schedule()
   }
 
-  async flush(): Promise<void> {
+  async flush(keepalive = false): Promise<void> {
     if (!this.canSend()) return
     if (this.inFlight) return // the running flush reschedules when it settles
     if (!this.buffer.length) return this.schedule()
-    this.inFlight = this.sendBatch()
+    this.inFlight = this.sendBatch(keepalive)
     try {
       await this.inFlight
     } finally {
@@ -337,13 +351,19 @@ export class Tracker {
     }
   }
 
-  private async sendBatch(): Promise<void> {
+  private async sendBatch(keepalive: boolean): Promise<void> {
     // Events stay in the buffer until acknowledged, so failures retry and overflow still drops the oldest.
+    const id = registeredId()
+    if (!id || this.buffer.some((e) => e.user_id !== id)) {
+      this.clear()
+      return
+    }
     const batch = this.buffer.slice(0, MAX_PER_REQUEST)
     const clears = this.clears
     let settled = false // acknowledged or rejected for good: either way, no retry of this batch
     try {
-      const res = await this.fetchFn(this.endpoint, {
+      const res = await this.request(id, this.endpoint, {
+        keepalive,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(batch),
@@ -386,20 +406,7 @@ export class Tracker {
   }
 
   flushBeacon(): void {
-    if (!this.canSend()) return
-    // sendBeacon returns true once queued, not delivered, and browsers do not check connectivity:
-    // offline it would drop the buffer and its storage copy. Keep them for the next online flush.
-    if (!this.isOnline) return
-    // ponytail: without sendBeacon we fall back to a normal flush, which may not survive page unload.
-    if (!this.beacon) return void this.flush()
-    const kept: TelemetryEvent[] = []
-    for (let i = 0; i < this.buffer.length; i += MAX_PER_REQUEST) {
-      const chunk = this.buffer.slice(i, i + MAX_PER_REQUEST)
-      const blob = new Blob([JSON.stringify(chunk)], { type: 'application/json' })
-      if (!this.beacon(this.endpoint, blob)) kept.push(...chunk)
-    }
-    this.buffer = kept
-    this.changed()
+    if (this.isOnline) void this.flush(true)
   }
 
   subscribe(listener: () => void): () => void {
@@ -426,12 +433,43 @@ export class Tracker {
     return this.status
   }
 
-  /** Both purposes at once, as the consent step and the privacy page choose them: each true grants,
-      each false declines (purpose 1 declined forgets the held answers, as denyConsent). */
-  choose(choice: Record<ConsentPurpose, boolean>): void {
-    this.setCoachConsent(choice.coach)
-    if (choice.telemetry) this.grantConsent()
-    else this.denyConsent()
+  async choose(choice: Record<ConsentPurpose, boolean>, age: AgeBand): Promise<'saved' | 'locked' | 'failed'> {
+    const telemetry = age !== 'under_16' && choice.telemetry
+    const coach = age !== 'under_16' && choice.coach
+    // Withdrawal takes effect here even if the server is unreachable.
+    if (!telemetry) this.denyConsent()
+    if (!coach) this.setCoachConsent(false)
+    if (!usingMocks()) {
+      try {
+        const user_id = await getUserId()
+        const save = async (purpose: ConsentPurpose, granted: boolean) => {
+          const res = await this.request(user_id, '/v1/user/consent', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id, purpose, granted, age_band: age, policy_version: '1' }),
+          })
+          if (res.status === 409) return 'locked'
+          if (!res.ok) return 'failed'
+          const snapshot = await res.json()
+          return snapshot?.age_band === age && snapshot.purposes?.[purpose] === granted ? 'saved' : 'failed'
+        }
+        const results = await Promise.all([save('telemetry', telemetry), save('coach', coach)])
+        if (user_id !== registeredId() || this.deleting) return 'failed'
+        if (results.includes('locked')) {
+          this.denyConsent()
+          this.setCoachConsent(false)
+          this.store((s) => s.setItem(AGE_KEY, 'under_16'))
+          return 'locked'
+        }
+        if (results.includes('failed')) return 'failed'
+      } catch {
+        return 'failed'
+      }
+    }
+    this.store((s) => s.setItem(AGE_KEY, usingMocks() ? `demo:${age}` : age))
+    if (coach) this.setCoachConsent(true)
+    if (telemetry) this.grantConsent()
+    return 'saved'
   }
 
   /** Purpose 2 only: "Let Loti use AI to reply". Sends nothing by itself. */
@@ -457,6 +495,7 @@ export class Tracker {
   // privacy purge.
   resetConsent(): void {
     this.coachConsent = 'pending'
+    this.store((s) => s.removeItem(AGE_KEY))
     this.store((s) => s.removeItem(OLD_COACH_CONSENT_KEY))
     this.store((s) => s.removeItem(COACH_CONSENT_KEY))
     this.setConsent('pending')
@@ -527,7 +566,8 @@ export class Tracker {
     try {
       const parsed: unknown = JSON.parse(raw)
       // Demo trials queued before demo mode stopped queueing must not go out with real ones.
-      const kept = Array.isArray(parsed) ? this.validOnly(parsed).filter((e) => !e.task_id.startsWith('mock-')) : []
+      const id = registeredId()
+      const kept = Array.isArray(parsed) ? this.validOnly(parsed).filter((e) => !e.task_id.startsWith('mock-') && e.user_id === id) : []
       if (!kept.length) this.store((s) => s.removeItem(STORAGE_KEY))
       return kept
     } catch {

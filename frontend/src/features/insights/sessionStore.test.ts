@@ -1,3 +1,4 @@
+import { markPurged } from '../privacy/crossTabPurge'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadSessions, MAX_SESSIONS, SESSIONS_KEY, useSessionStore, type SessionRecord } from './sessionStore'
 
@@ -11,6 +12,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   useSessionStore.getState().clearSessions()
   localStorage.clear()
+  markPurged()
 })
 
 describe('session store', () => {

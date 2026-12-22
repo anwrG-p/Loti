@@ -329,7 +329,7 @@ def response_schema(schema_type: str, count: int) -> dict:
 
 
 SYSTEM = (
-    "You write content for one exercise of a non-clinical cognitive training app for adults. "
+    "You write content for one exercise of a non-clinical cognitive training app. "
     "Reply with JSON only, matching the response schema exactly: no prose, no comments, no extra keys. "
     "Every answer field must be correct: an independent solver checks each one and drops the whole "
     "variant on any error. Use no real words for made-up terms, nothing offensive, nothing about "

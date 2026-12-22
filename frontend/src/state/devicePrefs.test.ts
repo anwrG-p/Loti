@@ -1,9 +1,11 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_PREFS, PREFS_KEY, loadPrefs, moodGuessActive, useDevicePrefs } from './devicePrefs'
 
 afterEach(() => {
   useDevicePrefs.setState(DEFAULT_PREFS)
   localStorage.clear()
+  markPurged()
 })
 
 describe('device prefs (F-D)', () => {
@@ -105,6 +107,7 @@ describe('device prefs (F-D)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: PREFS_KEY }))
     expect(useDevicePrefs.getState()).toMatchObject({ moodGuess: false, moodNoticeSeen: true, cvdSafe: true, difficulty: 'gentle', voiceCoach: true, voicePace: 1.0 })
     localStorage.clear()
+    markPurged()
     window.dispatchEvent(new StorageEvent('storage', { key: null }))
     expect(useDevicePrefs.getState()).toMatchObject(DEFAULT_PREFS)
     window.dispatchEvent(new StorageEvent('storage', { key: 'other' }))

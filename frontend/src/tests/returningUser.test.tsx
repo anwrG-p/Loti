@@ -1,3 +1,4 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App } from '../App'
@@ -17,6 +18,7 @@ const go = (url: string) => {
 
 beforeEach(() => {
   localStorage.clear()
+  markPurged()
   useSessionStore.getState().clearSessions()
   useAppStore.getState().resetDemoState()
   tracker.resetConsent()

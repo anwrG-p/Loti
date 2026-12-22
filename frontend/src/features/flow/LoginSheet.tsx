@@ -4,8 +4,7 @@ import { X } from 'lucide-react'
 import { Loti } from '../../components/features/characters'
 import { Button } from '../../components/ui/Button'
 import { useAppStore } from '../../state/useAppStore'
-import { tracker } from '../assessment/telemetry/tracker'
-import { ConsentChoices, type ConsentChoice } from './ConsentChoices'
+import { ConsentChoices } from './ConsentChoices'
 import { GoogleButton, googleClientId, type GoogleProfile } from './GoogleSignIn'
 
 export interface LoginSheetProps {
@@ -16,7 +15,7 @@ export interface LoginSheetProps {
   onFinish: () => void
 }
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input, select, textarea, iframe, [tabindex]:not([tabindex="-1"])'
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not(:disabled), select, textarea, iframe, [tabindex]:not([tabindex="-1"])'
 
 const LINE = {
   results: 'Sign in to keep your results, or carry on as a guest.',
@@ -54,11 +53,6 @@ export function LoginSheet({ askConsent, onClose, onFinish }: LoginSheetProps) {
     loginUser({ preferredName: p.name || 'Friend', email: p.email, focusGoal: 'balanced-360-twin' })
     signedIn()
   }
-  const choose = (choice: ConsentChoice) => {
-    tracker.choose(choice)
-    onFinish()
-  }
-
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
@@ -88,7 +82,7 @@ export function LoginSheet({ askConsent, onClose, onFinish }: LoginSheetProps) {
         aria-labelledby={step === 'login' ? lineId : consentId}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="relative w-full max-w-md rounded-t-2xl border border-border bg-surface px-6 pt-6 pb-8 shadow-(--shadow-elevation) outline-none sm:rounded-2xl"
+        className="relative max-h-dvh w-full max-w-md overflow-y-auto rounded-t-2xl border border-border bg-surface px-6 pt-6 pb-8 shadow-(--shadow-elevation) outline-none sm:rounded-2xl"
       >
         <Button variant="ghost" size="sm" aria-label="Close" onClick={onClose} className="absolute top-2 end-2">
           <X size={20} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" />
@@ -111,10 +105,10 @@ export function LoginSheet({ askConsent, onClose, onFinish }: LoginSheetProps) {
               <h2 id={consentId} ref={consentHeading} tabIndex={-1} className="font-display text-2xl font-bold text-ink outline-none">
                 Your choices
               </h2>
-              <p className="text-base text-ink">We record answer timing and accuracy only. No camera, no microphone.</p>
+              <p className="text-base text-ink">You can play with both choices off.</p>
             </div>
             {/* Two purposes, equal weight (R3), both off until turned on (research #6). */}
-            <ConsentChoices onSubmit={choose} />
+            <ConsentChoices onSubmit={onFinish} />
             <Link
               to="/privacy"
               className="focus-ring self-center inline-flex min-h-11 items-center rounded-sm text-sm font-medium text-brand underline underline-offset-4"

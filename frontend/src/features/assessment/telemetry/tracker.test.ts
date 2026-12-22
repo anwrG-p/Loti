@@ -1,3 +1,4 @@
+import { seedPair, auth } from '../../../tests/seedPair'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Tracker, TrialRecorder } from './tracker'
 import type { TelemetryEvent } from './types'
@@ -180,16 +181,6 @@ function full(i: number): TelemetryEvent {
 
 const stored = (events: unknown) => ({ [KEY]: JSON.stringify(events) })
 
-// jsdom's Blob has no text(); FileReader reads it, and needs real timers to fire onload.
-function readBlob(b: Blob): Promise<string> {
-  vi.useRealTimers()
-  return new Promise((resolve) => {
-    const r = new FileReader()
-    r.onload = () => resolve(String(r.result))
-    r.readAsText(b)
-  })
-}
-
 // The server's reply to a batch it stored: 202 with {"accepted": <batch length>}.
 function accept(init?: RequestInit): Response {
   const n = (JSON.parse(String(init?.body)) as unknown[]).length
@@ -212,6 +203,7 @@ const CONSENT_KEY = 'synapsetwin_consent_v1'
 // user who already accepted, so the sending tests keep their meaning; pass consent null for a new user.
 function memStorage(init: Record<string, string> = {}, consent: string | null = 'granted') {
   const m = new Map(Object.entries(consent === null ? init : { [CONSENT_KEY]: consent, ...init }))
+  m.set('synapsetwin_age_band', '18_plus')
   return {
     getItem: (k: string) => m.get(k) ?? null,
     setItem: (k: string, v: string) => void m.set(k, v),
@@ -234,9 +226,12 @@ describe('Tracker', () => {
   }
   beforeEach(() => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: vi.fn() })
     vi.useFakeTimers()
   })
   afterEach(() => {
+    Reflect.deleteProperty(navigator, 'sendBeacon')
     vi.unstubAllEnvs()
     trackers.forEach((t) => t.destroy())
     trackers = []
@@ -247,9 +242,10 @@ describe('Tracker', () => {
   test('mock trials reach local results but neither fetch nor beacon, even with consent', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'true')
     const fetchFn = okFetch()
-    const beacon = vi.fn(() => true)
     const storage = memStorage(stored([full(0)]))
-    const t = make({ fetchFn, beacon, storage, batchSize: 1 })
+    storage.setItem('synapsetwin_age_band', 'demo:18_plus')
+    const t = make({ fetchFn, storage, batchSize: 1 })
+    expect(t.getStatus().consent).toBe('granted')
     const local = vi.fn()
     t.onEvent(local)
     const event = full(1)
@@ -258,7 +254,7 @@ describe('Tracker', () => {
     t.flushBeacon()
     expect(local).toHaveBeenCalledWith(event)
     expect.soft(fetchFn).not.toHaveBeenCalled()
-    expect.soft(beacon).not.toHaveBeenCalled()
+    expect.soft(navigator.sendBeacon).not.toHaveBeenCalled()
     expect(storage.getItem(KEY)).toBe(JSON.stringify([full(0)]))
   })
 
@@ -270,7 +266,7 @@ describe('Tracker', () => {
 
   test('push flushes at batchSize', async () => {
     const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     for (let i = 0; i < 19; i++) t.push(full(i))
     expect(fetchFn).not.toHaveBeenCalled()
     t.push(full(19))
@@ -284,7 +280,7 @@ describe('Tracker', () => {
 
   test('flushes on the interval', async () => {
     const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     t.push(full(1))
     await vi.advanceTimersByTimeAsync(2000)
     expect(sent(fetchFn)).toEqual([1])
@@ -319,7 +315,7 @@ describe('Tracker', () => {
     test.each(bad)('drops only the bad event (%s), logs and counts it', async (_name, over) => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       const listener = vi.fn()
       t.onEvent(listener)
       t.push(full(1))
@@ -335,7 +331,7 @@ describe('Tracker', () => {
     })
 
     test('accepts the bounds themselves and voice fields with opt-in', () => {
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn() })
+      const t = make({ fetchFn: okFetch() })
       t.push({ ...full(1), response_time_ms: 0, score_norm: 0 })
       t.push({ ...full(2), response_time_ms: 600_000, score_norm: 1, task_id: 't'.repeat(48) })
       t.push({ ...full(3), voice_opt_in: true, voice_latency_ms: 300, vocal_pace_hz: 2.5 })
@@ -349,7 +345,7 @@ describe('Tracker', () => {
     test('restore drops, logs and counts a stored event that breaks a server rule', () => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const storage = memStorage(stored([full(1), { ...full(2), score_norm: 2 }]))
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       expect(t.getStatus()).toMatchObject({ queuedCount: 1, droppedCount: 1 })
       expect(errSpy).toHaveBeenCalledTimes(1)
       errSpy.mockRestore()
@@ -362,7 +358,7 @@ describe('Tracker', () => {
     test('failed flushes back off from 2 s, doubling to a 60 s cap; a success resets it', async () => {
       vi.spyOn(Math, 'random').mockReturnValue(0) // no jitter
       const fetchFn = offlineFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       t.push(full(1))
       // Each delay is waited out exactly: one ms less sends nothing new.
       let calls = 0
@@ -384,7 +380,7 @@ describe('Tracker', () => {
     test('jitter shortens a retry delay by up to a fifth', async () => {
       vi.spyOn(Math, 'random').mockReturnValue(0.5)
       const fetchFn = offlineFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       t.push(full(1))
       await vi.advanceTimersByTimeAsync(2000)
       expect(fetchFn).toHaveBeenCalledTimes(1)
@@ -397,7 +393,7 @@ describe('Tracker', () => {
     test('going online flushes at once and resets the backoff', async () => {
       vi.spyOn(Math, 'random').mockReturnValue(0)
       const fetchFn = offlineFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       t.push(full(1))
       await vi.advanceTimersByTimeAsync(2000 + 4000 + 8000 + 16000 + 32000)
       expect(fetchFn).toHaveBeenCalledTimes(5) // next try would be in 60 s
@@ -410,7 +406,7 @@ describe('Tracker', () => {
 
     test('while backing off, reaching batchSize sends no extra request', async () => {
       const fetchFn = offlineFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       for (let i = 0; i < 20; i++) t.push(full(i))
       await vi.advanceTimersByTimeAsync(0)
       expect(fetchFn).toHaveBeenCalledTimes(1)
@@ -425,7 +421,7 @@ describe('Tracker', () => {
       .fn(async (_url: string, init?: RequestInit) => accept(init))
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     t.push(full(1))
     await t.flush()
     t.push(full(2))
@@ -442,7 +438,7 @@ describe('Tracker', () => {
     const fetchFn = vi
       .fn(async (_url: string, init?: RequestInit) => accept(init))
       .mockResolvedValueOnce(new Response(null, { status: 422 }))
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     t.push(full(1))
     t.push(full(2))
     await t.flush()
@@ -462,7 +458,7 @@ describe('Tracker', () => {
       new Response('{}', { status: 200 }),
     ]
     const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => replies.shift() ?? accept(init))
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     t.push(full(1))
     t.push(full(2))
     for (let i = 0; i < 3; i++) {
@@ -479,7 +475,7 @@ describe('Tracker', () => {
       .fn(async (_url: string, init?: RequestInit) => accept(init))
       .mockResolvedValueOnce(new Response(null, { status: 408 }))
       .mockResolvedValueOnce(new Response(null, { status: 429 }))
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     t.push(full(1))
     await t.flush()
     await t.flush()
@@ -491,7 +487,7 @@ describe('Tracker', () => {
     const fetchFn = vi.fn(async (_url: string, _init?: RequestInit): Promise<Response> => {
       throw new Error('offline')
     })
-    const t = make({ fetchFn, beacon: vi.fn(), maxBuffer: 3, batchSize: 100 })
+    const t = make({ fetchFn, maxBuffer: 3, batchSize: 100 })
     for (let i = 1; i <= 5; i++) t.push(full(i))
     await t.flush()
     expect(sent(fetchFn)).toEqual([3, 4, 5])
@@ -499,7 +495,7 @@ describe('Tracker', () => {
 
   test('sends at most 100 events per request', async () => {
     const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon: vi.fn(), batchSize: 1000 })
+    const t = make({ fetchFn, batchSize: 1000 })
     for (let i = 0; i < 150; i++) t.push(full(i))
     await t.flush()
     expect(sent(fetchFn)).toHaveLength(100)
@@ -512,7 +508,7 @@ describe('Tracker', () => {
     const fetchFn = vi.fn(
       (_url: string, _init?: RequestInit) => new Promise<Response>((r) => (resolve = r)),
     )
-    const t = make({ fetchFn, beacon: vi.fn() })
+    const t = make({ fetchFn })
     t.push(full(1))
     const p = t.flush()
     await t.flush()
@@ -523,81 +519,81 @@ describe('Tracker', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1)
   })
 
-  test('pagehide sends beacon', async () => {
-    const beacon = vi.fn((_url: string, _data: Blob) => true)
+  test('pagehide sends one authenticated keepalive batch', async () => {
     const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon })
+    const t = make({ fetchFn })
     t.push(full(1))
     t.push(full(2))
     window.dispatchEvent(new Event('pagehide'))
-    expect(beacon).toHaveBeenCalledTimes(1)
-    const [url, blob] = beacon.mock.calls[0] ?? []
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    const [url, init] = fetchFn.mock.calls[0] ?? []
     expect(url).toBe('/v1/telemetry/event')
-    expect(blob?.type).toBe('application/json')
-    const body = JSON.parse(blob ? await readBlob(blob) : '[]') as TelemetryEvent[]
-    expect(body.map((e) => e.trial_index)).toEqual([1, 2])
+    expect(init?.keepalive).toBe(true)
+    expect(init?.headers).toEqual({ ...auth.headers, 'Content-Type': 'application/json' })
+    expect(sent(fetchFn)).toEqual([1, 2])
+    await vi.advanceTimersByTimeAsync(0)
     await t.flush()
-    expect(fetchFn).not.toHaveBeenCalled()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
   })
 
-  test('page becoming hidden sends a beacon; becoming visible does not', () => {
-    const beacon = vi.fn((_url: string, _data: Blob) => true)
-    const t = make({ fetchFn: okFetch(), beacon })
+  test('page becoming hidden sends a keepalive; becoming visible does not', () => {
+    const fetchFn = okFetch()
+    const t = make({ fetchFn })
     t.push(full(1))
     setVisibility('visible')
-    expect(beacon).not.toHaveBeenCalled()
+    expect(fetchFn).not.toHaveBeenCalled()
     setVisibility('hidden')
-    expect(beacon).toHaveBeenCalledTimes(1)
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(fetchFn.mock.calls[0]?.[1]?.keepalive).toBe(true)
   })
 
-  // sendBeacon returns true when it queues, not when it delivers, and browsers do not check
-  // connectivity: offline, a beacon would wipe the buffer and its storage copy for nothing.
   test('offline, hidden and pagehide send no beacon and keep buffer and storage', async () => {
-    const beacon = vi.fn((_url: string, _data: Blob) => true)
     const storage = memStorage()
     const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon, storage })
+    const t = make({ fetchFn, storage })
     t.push(full(1))
     window.dispatchEvent(new Event('offline'))
     setVisibility('hidden')
     window.dispatchEvent(new Event('pagehide'))
-    expect(beacon).not.toHaveBeenCalled()
+    expect(fetchFn).not.toHaveBeenCalled()
+    expect(navigator.sendBeacon).not.toHaveBeenCalled()
     expect(t.getStatus().queuedCount).toBe(1)
     expect(JSON.parse(storage.getItem(KEY) ?? '[]')).toHaveLength(1)
   })
 
-  test('refused beacon keeps events', async () => {
-    const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon: () => false })
+  test('refused keepalive keeps events', async () => {
+    const fetchFn = okFetch().mockRejectedValueOnce(new TypeError('offline'))
+    const t = make({ fetchFn })
     t.push(full(1))
     t.flushBeacon()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.getStatus().queuedCount).toBe(1)
     await t.flush()
-    expect(sent(fetchFn)).toEqual([1])
+    expect(sent(fetchFn, 1)).toEqual([1])
   })
 
   test('destroy stops the interval, pagehide and visibilitychange listeners', async () => {
-    const beacon = vi.fn(() => true)
     const fetchFn = okFetch()
-    const t = make({ fetchFn, beacon })
+    const t = make({ fetchFn })
     t.destroy()
     t.push(full(1))
     await vi.advanceTimersByTimeAsync(5000)
     window.dispatchEvent(new Event('pagehide'))
     setVisibility('hidden')
     expect(fetchFn).not.toHaveBeenCalled()
-    expect(beacon).not.toHaveBeenCalled()
+    expect(navigator.sendBeacon).not.toHaveBeenCalled()
   })
 
   describe('persistence', () => {
     test('pending events survive into a new tracker and are sent from there', async () => {
       const storage = memStorage()
-      const a = make({ fetchFn: offlineFetch(), beacon: vi.fn(), storage })
+      const a = make({ fetchFn: offlineFetch(), storage })
       a.push(full(1))
       a.push(full(2))
       await a.flush()
       a.destroy()
       const fetchFn = okFetch()
-      const b = make({ fetchFn, beacon: vi.fn(), storage })
+      const b = make({ fetchFn, storage })
       expect(b.getStatus().queuedCount).toBe(2)
       await b.flush()
       expect(sent(fetchFn)).toEqual([1, 2])
@@ -611,7 +607,7 @@ describe('Tracker', () => {
       }
       const storage = { getItem: boom, setItem: boom, removeItem: boom }
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage })
+      const t = make({ fetchFn, storage })
       expect(t.getStatus().consent).toBe('pending') // unreadable storage: nobody has accepted yet
       t.grantConsent() // the choice still holds in memory for this page's life
       t.push(full(1))
@@ -627,7 +623,6 @@ describe('Tracker', () => {
       const fetchFn = okFetch()
       const t = make({
         fetchFn,
-        beacon: vi.fn(),
         storage: memStorage(stored([valid, { foo: 1 }, 5, null, 'x', { ...full(8), extra: 1 }])),
       })
       expect(t.getStatus()).toMatchObject({ queuedCount: 1, droppedCount: 5 })
@@ -644,7 +639,7 @@ describe('Tracker', () => {
         ...full(2 + i),
         trial_meta,
       }))
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage: memStorage(stored([ok, ...bad])) })
+      const t = make({ fetchFn: okFetch(), storage: memStorage(stored([ok, ...bad])) })
       expect(t.getStatus()).toMatchObject({ queuedCount: 1, droppedCount: 3 })
       errSpy.mockRestore()
     })
@@ -654,13 +649,13 @@ describe('Tracker', () => {
       r.start(0)
       r.input('key')
       const e = r.finish({ correct: true, meta: { congruent: false } })
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage: memStorage(stored([e])) })
+      const t = make({ fetchFn: okFetch(), storage: memStorage(stored([e])) })
       expect(t.getStatus().queuedCount).toBe(1)
     })
 
     test('a non-JSON or non-array stored value restores nothing', () => {
       for (const raw of ['{not json', '{"a":1}', '42', 'null']) {
-        const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage: memStorage({ [KEY]: raw }) })
+        const t = make({ fetchFn: okFetch(), storage: memStorage({ [KEY]: raw }) })
         expect(t.getStatus().queuedCount).toBe(0)
       }
     })
@@ -668,7 +663,7 @@ describe('Tracker', () => {
     test('restore past maxBuffer keeps the newest 500, counts the rest, and sends at most 100', async () => {
       const fetchFn = okFetch()
       const events = Array.from({ length: 520 }, (_, i) => full(i))
-      const t = make({ fetchFn, beacon: vi.fn(), storage: memStorage(stored(events)) })
+      const t = make({ fetchFn, storage: memStorage(stored(events)) })
       expect(t.getStatus()).toMatchObject({ queuedCount: 500, droppedCount: 20 })
       await vi.advanceTimersByTimeAsync(0)
       expect(fetchFn).toHaveBeenCalledTimes(1)
@@ -678,14 +673,14 @@ describe('Tracker', () => {
     test('restoring batchSize events flushes on construction', async () => {
       const fetchFn = okFetch()
       const events = Array.from({ length: 20 }, (_, i) => full(i))
-      make({ fetchFn, beacon: vi.fn(), storage: memStorage(stored(events)) })
+      make({ fetchFn, storage: memStorage(stored(events)) })
       await vi.advanceTimersByTimeAsync(0)
       expect(sent(fetchFn)).toHaveLength(20)
     })
 
     test('when storage is full, the stale copy is removed instead of kept', () => {
       const storage = memStorage()
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       t.push(full(1))
       expect(storage.getItem(KEY)).not.toBeNull()
       storage.setItem = () => {
@@ -698,7 +693,7 @@ describe('Tracker', () => {
 
     test('the old queue key is removed on init and never resent', () => {
       const storage = memStorage({ synapsetwin_telemetry_queue: JSON.stringify([{ event_id: 'old' }]) })
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       expect(storage.getItem('synapsetwin_telemetry_queue')).toBeNull()
       expect(t.getStatus().queuedCount).toBe(0)
     })
@@ -708,7 +703,7 @@ describe('Tracker', () => {
     test('dropTask removes only that task\'s unsent events, here and in storage, and is never sent', async () => {
       const storage = memStorage({}, null) // pending: everything is held
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage })
+      const t = make({ fetchFn, storage })
       const listener = vi.fn()
       t.subscribe(listener)
       t.push({ ...full(1), task_id: 'paused' })
@@ -727,7 +722,7 @@ describe('Tracker', () => {
 
     test('listeners hear push and clear; clear empties buffer and storage', () => {
       const storage = memStorage()
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       const listener = vi.fn()
       const unsubscribe = t.subscribe(listener)
       t.push(full(1))
@@ -751,7 +746,7 @@ describe('Tracker', () => {
     })
 
     test('listeners hear the flush result', async () => {
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn() })
+      const t = make({ fetchFn: okFetch() })
       t.push(full(1))
       const listener = vi.fn()
       t.subscribe(listener)
@@ -763,7 +758,7 @@ describe('Tracker', () => {
     test('droppedCount counts overflow and rejected batches; clear resets it', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {})
       const fetchFn = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 422 }))
-      const t = make({ fetchFn, beacon: vi.fn(), maxBuffer: 3, batchSize: 100 })
+      const t = make({ fetchFn, maxBuffer: 3, batchSize: 100 })
       for (let i = 1; i <= 5; i++) t.push(full(i))
       expect(t.getStatus()).toMatchObject({ queuedCount: 3, droppedCount: 2, maxCapacity: 3 })
       await t.flush()
@@ -779,7 +774,7 @@ describe('Tracker', () => {
       const fetchFn = vi.fn(
         (_url: string, _init?: RequestInit) => new Promise<Response>((r) => (resolve = r)),
       )
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       t.push(full(1))
       t.push(full(2))
       const p = t.flush()
@@ -794,7 +789,7 @@ describe('Tracker', () => {
     test('a throwing listener is logged and breaks neither push nor flush', async () => {
       const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       const boom = () => {
         throw new Error('listener')
       }
@@ -813,7 +808,7 @@ describe('Tracker', () => {
     })
 
     test('getStatus returns the same object until something changes', () => {
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn() })
+      const t = make({ fetchFn: okFetch() })
       const s = t.getStatus()
       expect(t.getStatus()).toBe(s)
       t.push(full(1))
@@ -824,7 +819,7 @@ describe('Tracker', () => {
   describe('online and offline', () => {
     test('offline clears isOnline; online sets it and flushes', async () => {
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn() })
+      const t = make({ fetchFn })
       const listener = vi.fn()
       t.subscribe(listener)
       window.dispatchEvent(new Event('offline'))
@@ -838,7 +833,7 @@ describe('Tracker', () => {
     })
 
     test('destroy removes the online and offline listeners', () => {
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn() })
+      const t = make({ fetchFn: okFetch() })
       t.destroy()
       window.dispatchEvent(new Event('offline'))
       expect(t.getStatus().isOnline).toBe(true)
@@ -860,16 +855,15 @@ describe('Tracker', () => {
     test('a new user starts pending: events are kept and persisted, nothing is sent', async () => {
       const storage = memStorage({}, null)
       const fetchFn = okFetch()
-      const beacon = vi.fn((_url: string, _data: Blob) => true)
-      const t = make({ fetchFn, beacon, storage })
+      const t = make({ fetchFn, storage })
       expect(t.getStatus().consent).toBe('pending')
       for (let i = 0; i < 25; i++) t.push(full(i)) // past batchSize
       await trySendEverything(t)
       expect(fetchFn).not.toHaveBeenCalled()
-      expect(beacon).not.toHaveBeenCalled()
+      expect(navigator.sendBeacon).not.toHaveBeenCalled()
       expect(t.getStatus().queuedCount).toBe(25)
       t.destroy()
-      const reloaded = make({ fetchFn, beacon, storage })
+      const reloaded = make({ fetchFn, storage })
       expect(reloaded.getStatus()).toMatchObject({ consent: 'pending', queuedCount: 25 })
       await trySendEverything(reloaded)
       expect(fetchFn).not.toHaveBeenCalled()
@@ -877,7 +871,7 @@ describe('Tracker', () => {
 
     test('an unknown stored consent value counts as pending', async () => {
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage: memStorage({}, 'yes') })
+      const t = make({ fetchFn, storage: memStorage({}, 'yes') })
       expect(t.getStatus().consent).toBe('pending')
       t.push(full(1))
       await vi.advanceTimersByTimeAsync(5000)
@@ -887,7 +881,7 @@ describe('Tracker', () => {
     test('grantConsent persists, notifies and sends the held events in batches of at most 100', async () => {
       const storage = memStorage(stored(Array.from({ length: 250 }, (_, i) => full(i))), null)
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage })
+      const t = make({ fetchFn, storage })
       const listener = vi.fn()
       t.subscribe(listener)
       t.grantConsent()
@@ -907,8 +901,7 @@ describe('Tracker', () => {
     test('denyConsent clears buffer and storage; later pushes are dropped, counted, and still shown', async () => {
       const storage = memStorage({}, null)
       const fetchFn = okFetch()
-      const beacon = vi.fn((_url: string, _data: Blob) => true)
-      const t = make({ fetchFn, beacon, storage })
+      const t = make({ fetchFn, storage })
       t.push(full(1))
       t.push(full(2))
       t.denyConsent()
@@ -923,29 +916,30 @@ describe('Tracker', () => {
       expect(storage.getItem(KEY)).toBeNull()
       await trySendEverything(t)
       expect(fetchFn).not.toHaveBeenCalled()
-      expect(beacon).not.toHaveBeenCalled()
+      expect(navigator.sendBeacon).not.toHaveBeenCalled()
       t.destroy()
-      expect(make({ fetchFn, beacon, storage }).getStatus().consent).toBe('denied')
+      expect(make({ fetchFn, storage }).getStatus().consent).toBe('denied')
     })
 
     test('denied ignores a stale stored queue instead of restoring it', () => {
       const storage = memStorage(stored([full(1)]), 'denied')
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       expect(t.getStatus().queuedCount).toBe(0)
       expect(storage.getItem(KEY)).toBeNull()
     })
 
-    test('a returning user who granted sends restored and new events, by fetch and by beacon', async () => {
+    test('a returning user who granted sends restored and new events, by fetch and by keepalive', async () => {
       const storage = memStorage(stored([full(1)]))
       const fetchFn = okFetch()
-      const beacon = vi.fn((_url: string, _data: Blob) => true)
-      const t = make({ fetchFn, beacon, storage })
+      const t = make({ fetchFn, storage })
       expect(t.getStatus().consent).toBe('granted')
       await vi.advanceTimersByTimeAsync(2000)
       expect(sent(fetchFn)).toEqual([1])
       t.push(full(2))
       window.dispatchEvent(new Event('pagehide'))
-      expect(beacon).toHaveBeenCalledOnce()
+      expect(fetchFn).toHaveBeenCalledTimes(2)
+      expect(sent(fetchFn, 1)).toEqual([2])
+      expect(fetchFn.mock.calls[1]?.[1]?.keepalive).toBe(true)
     })
 
     // Declined or purged in tab B: tab A, already running exercises while granted, must stop too.
@@ -959,8 +953,7 @@ describe('Tracker', () => {
       test('granted → denied: the buffer is cleared and nothing more is sent by any path', async () => {
         const storage = memStorage()
         const fetchFn = okFetch()
-        const beacon = vi.fn((_url: string, _data: Blob) => true)
-        const t = make({ fetchFn, beacon, storage })
+        const t = make({ fetchFn, storage })
         t.push(full(1))
         otherTab(storage, 'denied')
         expect(t.getStatus()).toMatchObject({ consent: 'denied', queuedCount: 0 })
@@ -968,29 +961,28 @@ describe('Tracker', () => {
         for (let i = 2; i < 30; i++) t.push(full(i))
         await trySendEverything(t)
         expect(fetchFn).not.toHaveBeenCalled()
-        expect(beacon).not.toHaveBeenCalled()
+        expect(navigator.sendBeacon).not.toHaveBeenCalled()
         expect(storage.getItem(KEY)).toBeNull()
       })
 
       test('granted → removed (a purge): pending, the buffer is cleared, nothing is sent', async () => {
         const storage = memStorage()
         const fetchFn = okFetch()
-        const beacon = vi.fn((_url: string, _data: Blob) => true)
-        const t = make({ fetchFn, beacon, storage })
+        const t = make({ fetchFn, storage })
         t.push(full(1))
         otherTab(storage, null)
         expect(t.getStatus()).toMatchObject({ consent: 'pending', queuedCount: 0 })
         t.push(full(2))
         await trySendEverything(t)
         expect(fetchFn).not.toHaveBeenCalled()
-        expect(beacon).not.toHaveBeenCalled()
+        expect(navigator.sendBeacon).not.toHaveBeenCalled()
         expect(t.getStatus().queuedCount).toBe(1) // held again, as for any pending user
       })
 
       // key null: the other tab cleared all of storage.
       test.each([KEY, null])('a purge in another tab (key %s) while this one is pending drops what this tab held', (key) => {
         const storage = memStorage({}, null)
-        const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+        const t = make({ fetchFn: okFetch(), storage })
         t.push(full(1))
         storage.removeItem(KEY) // the other tab's clear(); the consent key was already absent
         window.dispatchEvent(new StorageEvent('storage', { key, newValue: null }))
@@ -1001,7 +993,7 @@ describe('Tracker', () => {
       test('pending → granted: the held events are sent', async () => {
         const storage = memStorage({}, null)
         const fetchFn = okFetch()
-        const t = make({ fetchFn, beacon: vi.fn(), storage })
+        const t = make({ fetchFn, storage })
         t.push(full(1))
         otherTab(storage, 'granted')
         await vi.advanceTimersByTimeAsync(0)
@@ -1010,7 +1002,7 @@ describe('Tracker', () => {
 
       test('pending → granted: subscribers hear it and getStatus() is not stale', () => {
         const storage = memStorage({}, null)
-        const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+        const t = make({ fetchFn: okFetch(), storage })
         expect(t.getStatus().consent).toBe('pending') // caches the snapshot
         const heard = vi.fn()
         t.subscribe(heard)
@@ -1021,7 +1013,7 @@ describe('Tracker', () => {
 
       test('other keys are ignored, and destroy removes the listener', () => {
         const storage = memStorage()
-        const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+        const t = make({ fetchFn: okFetch(), storage })
         t.push(full(1))
         window.dispatchEvent(new StorageEvent('storage', { key: 'something_else', newValue: 'x' }))
         expect(t.getStatus()).toMatchObject({ consent: 'granted', queuedCount: 1 })
@@ -1040,8 +1032,7 @@ describe('Tracker', () => {
           body = String(init?.body)
           return new Promise<Response>((r) => (resolve = r))
         })
-        const beacon = vi.fn((_url: string, _data: Blob) => true)
-        const t = make({ fetchFn, beacon })
+        const t = make({ fetchFn })
         t.push(full(1))
         const p = t.flush()
         t[method]()
@@ -1050,14 +1041,14 @@ describe('Tracker', () => {
         await p
         await trySendEverything(t)
         expect(fetchFn).toHaveBeenCalledTimes(1)
-        expect(beacon).not.toHaveBeenCalled()
+        expect(navigator.sendBeacon).not.toHaveBeenCalled()
       },
     )
 
     test('resetConsent goes back to pending, forgets the stored choice, and holds new events', async () => {
       const storage = memStorage()
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage })
+      const t = make({ fetchFn, storage })
       t.resetConsent()
       expect(t.getStatus().consent).toBe('pending')
       expect(storage.getItem(CONSENT_KEY)).toBeNull()
@@ -1070,13 +1061,14 @@ describe('Tracker', () => {
 
   describe('consent per purpose (research #6)', () => {
     const COACH_KEY = 'synapsetwin_consent_coach_v2'
-    test.each(['granted', 'denied'])('retires the legacy coach %s choice, carrying forward only refusal', (choice) => {
+    test.each(['granted', 'denied'])('retires the legacy coach %s choice, without an age band', (choice) => {
       const legacy = 'synapsetwin_consent_coach_v1'
       const storage = memStorage({ [legacy]: choice })
+      storage.removeItem('synapsetwin_age_band')
       const t = make({ storage })
-      expect(t.getStatus().coachConsent).toBe(choice === 'denied' ? 'denied' : 'pending')
+      expect(t.getStatus().coachConsent).toBe('pending')
       expect(storage.getItem(legacy)).toBeNull()
-      expect(storage.getItem(COACH_KEY)).toBe(choice === 'denied' ? 'denied' : null)
+      expect(storage.getItem(COACH_KEY)).toBeNull()
     })
     // Every path that could send: the timer, online, pagehide, hidden, a beacon and a flush.
     async function trySendEverything(t: Tracker) {
@@ -1094,14 +1086,14 @@ describe('Tracker', () => {
       ['denied', 'denied'],
       [null, 'pending'],
     ] as const)('a stored v1 consent %s reads as purpose 1 %s and purpose 2 not chosen', (v1, telemetry) => {
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage: memStorage({}, v1) })
+      const t = make({ fetchFn: okFetch(), storage: memStorage({}, v1) })
       expect(t.getStatus()).toMatchObject({ consent: telemetry, coachConsent: 'pending' })
     })
 
     test('setCoachConsent stores purpose 2 on its own key, sends nothing and leaves purpose 1 alone', async () => {
       const storage = memStorage({}, null)
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage })
+      const t = make({ fetchFn, storage })
       const listener = vi.fn()
       t.subscribe(listener)
       t.push(full(1))
@@ -1114,28 +1106,34 @@ describe('Tracker', () => {
       expect(fetchFn).not.toHaveBeenCalled()
       t.setCoachConsent(false)
       expect(storage.getItem(COACH_KEY)).toBe('denied')
-      expect(make({ fetchFn, beacon: vi.fn(), storage }).getStatus().coachConsent).toBe('denied')
+      expect(make({ fetchFn, storage }).getStatus().coachConsent).toBe('denied')
     })
 
     test('choose records both purposes; purpose 1 off clears the held answers and sends nothing', async () => {
       const storage = memStorage({}, null)
       const fetchFn = okFetch()
-      const t = make({ fetchFn, beacon: vi.fn(), storage })
+      const t = make({ fetchFn, storage })
       t.push(full(1))
-      t.choose({ telemetry: false, coach: true })
+      fetchFn.mockImplementation(async (_url, init) => {
+        const { purpose, granted, age_band } = JSON.parse(String(init?.body))
+        return Response.json({ age_band, purposes: { [purpose]: granted } })
+      })
+      await t.choose({ telemetry: false, coach: true }, '16_17')
       expect(t.getStatus()).toMatchObject({ consent: 'denied', coachConsent: 'granted', queuedCount: 0 })
       await trySendEverything(t)
-      expect(fetchFn).not.toHaveBeenCalled()
+      expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/v1/user/consent'))
+      fetchFn.mockClear()
       t.push(full(2))
-      t.choose({ telemetry: true, coach: false })
+      await t.choose({ telemetry: true, coach: false }, '16_17')
       expect(t.getStatus()).toMatchObject({ consent: 'granted', coachConsent: 'denied' })
       await vi.advanceTimersByTimeAsync(0)
-      expect(fetchFn).not.toHaveBeenCalled() // the event pushed while declined was never kept
+      expect(fetchFn.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/v1/user/consent'))
+      expect(t.getStatus().queuedCount).toBe(0) // the event pushed while declined was never kept
     })
 
     test('resetConsent forgets both purposes', () => {
       const storage = memStorage()
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       t.setCoachConsent(true)
       t.resetConsent()
       expect(t.getStatus()).toMatchObject({ consent: 'pending', coachConsent: 'pending' })
@@ -1145,7 +1143,7 @@ describe('Tracker', () => {
 
     test('another tab changing purpose 2 is followed at once', () => {
       const storage = memStorage()
-      const t = make({ fetchFn: okFetch(), beacon: vi.fn(), storage })
+      const t = make({ fetchFn: okFetch(), storage })
       storage.setItem(COACH_KEY, 'granted')
       window.dispatchEvent(new StorageEvent('storage', { key: COACH_KEY, newValue: 'granted' }))
       expect(t.getStatus()).toMatchObject({ consent: 'granted', coachConsent: 'granted' })
@@ -1153,7 +1151,7 @@ describe('Tracker', () => {
   })
 
   test('onEvent receives each pushed event until unsubscribed', () => {
-    const t = make({ fetchFn: okFetch(), beacon: vi.fn() })
+    const t = make({ fetchFn: okFetch() })
     const seen: number[] = []
     const off = t.onEvent((e) => void seen.push(e.trial_index))
     t.push(full(1))

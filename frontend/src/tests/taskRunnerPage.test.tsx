@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { seedPair } from './seedPair'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -79,10 +80,12 @@ const completed = () => screen.getByRole('button', { name: 'Back to Train' })
 describe('TaskRunnerPage mounts the real exercises', () => {
   it('Loti picks requests any exercise and shows the returned exercise and its instructions', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
     const stroop = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'stroop')
     const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(stroop)))
     vi.stubGlobal('fetch', fetchTask)
     renderAt('/task/working_memory?schema=loti')
+    await waitFor(() => expect(fetchTask).toHaveBeenCalled())
     const query = new URL(fetchTask.mock.lastCall![0], location.origin).searchParams
     expect(query.has('schema_type')).toBe(false)
     expect(query.has('dimension')).toBe(false)
@@ -92,6 +95,7 @@ describe('TaskRunnerPage mounts the real exercises', () => {
 
   it('Resume after "Loti picks" restarts the paused exercise, not another one', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
     const stroop = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'stroop')
     const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(stroop)))
     vi.stubGlobal('fetch', fetchTask)
@@ -106,6 +110,7 @@ describe('TaskRunnerPage mounts the real exercises', () => {
 
   it('Try again replaces a task that loaded but could not be shown', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const matrix = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'matrix')!
     const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(matrix)))
@@ -122,6 +127,7 @@ describe('TaskRunnerPage mounts the real exercises', () => {
 
   it('reuses request identity on a StrictMode double effect and retry, then uses a new seq on Resume', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
+    seedPair()
     const mst = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'mst')
     const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(mst)))
       .mockImplementationOnce(async () => new Response(null, { status: 503 }))

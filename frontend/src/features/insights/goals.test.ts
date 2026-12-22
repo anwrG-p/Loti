@@ -1,9 +1,11 @@
+import { markPurged } from '../privacy/crossTabPurge'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GOALS_KEY, WEEKLY_GOAL, WEEKLY_SKIPS, hasGoalsForYear, loadGoals, useGoalsStore, weeklyGoal, weeklyGoalText } from './goals'
 
 afterEach(() => {
   useGoalsStore.getState().clearGoals()
   localStorage.clear()
+  markPurged()
 })
 
 describe('goals slice', () => {

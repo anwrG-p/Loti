@@ -1,3 +1,4 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,11 +12,13 @@ const load = async () => (await import('../state/useAppStore')).useAppStore
 beforeEach(() => {
   vi.resetModules()
   localStorage.clear()
+  markPurged()
   document.documentElement.setAttribute('data-theme', 'light')
 })
 afterEach(() => {
   vi.restoreAllMocks()
   localStorage.clear()
+  markPurged()
 })
 
 describe('theme persistence', () => {

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type Keyboard
 import { Button } from '../components/ui/Button'
 import { usingMocks } from '../features/assessment/tasks/taskSource'
 import { tracker, type Consent } from '../features/assessment/telemetry/tracker'
-import { ConsentChoices, type ConsentChoice } from '../features/flow/ConsentChoices'
+import { ConsentChoices } from '../features/flow/ConsentChoices'
 import { COACH_ENABLED } from '../features/loti/coachAdapter'
 import { deleteMyData, downloadMyData, downloadServerData } from '../features/privacy/myData'
 
@@ -39,8 +39,7 @@ export default function PrivacyPage() {
     return () => void (here.current = false)
   }, [])
 
-  const choose = (choice: ConsentChoice) => {
-    tracker.choose(choice)
+  const choose = () => {
     setChoosing(false)
     setDeleted('')
   }
@@ -71,7 +70,13 @@ export default function PrivacyPage() {
         )}
       </div>
 
-      <p className="text-base text-ink-muted">We record answer timing and accuracy only. No camera, no microphone.</p>
+      {!choosing && (
+        <p className="text-base text-ink-muted">
+          {usingMocks()
+            ? 'This demo keeps results and choices on this device. Online, we keep answers and chats for 30 days, if you agree. To erase them, choose Delete my data.'
+            : 'The server keeps shared answers and chats for 30 days. Your ID and choices stay until you choose Delete my data.'}
+        </p>
+      )}
 
       <div>
         <div className="flex flex-wrap gap-x-6">
@@ -91,7 +96,7 @@ export default function PrivacyPage() {
         </div>
         <p role="status" className="text-sm text-ink">
           {deleted === 'done' && (usingMocks()
-            ? 'Deleted from this device. Any server data is unchanged. We kept any existing ID so you can delete it outside demo mode.'
+            ? 'Deleted from this device. Server data is unchanged. We kept your ID for later deletion.'
             : 'Deleted from this device and the server.')}
           {deleted === 'failed' && 'We couldn’t confirm deletion. Your local data is still here. Please try again.'}
         </p>

@@ -1,3 +1,4 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -90,6 +91,7 @@ afterEach(() => {
   useSessionStore.getState().clearSessions()
   useGoalsStore.getState().clearGoals()
   localStorage.clear()
+  markPurged()
 })
 
 describe('Home (/dashboard)', () => {

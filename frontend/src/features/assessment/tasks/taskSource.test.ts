@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { seedPair, auth } from '../../../tests/seedPair'
+import { markPurged } from '../../privacy/crossTabPurge'
+import { beforeEach, afterEach, describe, expect, test, vi } from 'vitest'
 import { useDevicePrefs } from '../../../state/devicePrefs'
 import fixtures from './fixtures.json'
 import { fetchNextTask, forgetUserId, getUserId, newId } from './taskSource'
@@ -24,7 +26,8 @@ function okResponse(body: unknown): Response {
 }
 
 describe('fetchNextTask', () => {
-  afterEach(() => vi.unstubAllEnvs())
+  beforeEach(() => seedPair())
+  afterEach(() => { vi.unstubAllEnvs(); forgetUserId() })
 
   test('mock mode (the default) picks fixtures[seq % length], so a repeated seq returns the same fixture', async () => {
     const fetchFn = vi.fn()
@@ -66,7 +69,7 @@ describe('fetchNextTask', () => {
       real()
       const fetchFn = vi.fn(async (_url: string) => okResponse(first))
       const task = await fetchNextTask('u1', 0, { fetchFn })
-      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=u1')
+      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=u1', auth)
       expect(task).toEqual(first)
     })
 
@@ -74,7 +77,7 @@ describe('fetchNextTask', () => {
       real()
       const fetchFn = vi.fn(async (_url: string) => okResponse(first))
       const task = await fetchNextTask('u1', 2, { schemaType: 'tower', sessionId: 'sess1', fetchFn })
-      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=u1&schema_type=tower&session_id=sess1&seq=2')
+      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=u1&schema_type=tower&session_id=sess1&seq=2', auth)
       expect(task.schema_type).toBe(first.schema_type)
     })
 
@@ -93,8 +96,9 @@ describe('fetchNextTask', () => {
     test('user id is URL-encoded', async () => {
       real()
       const fetchFn = vi.fn(async (_url: string) => okResponse(first))
+      seedPair('a b&c')
       await fetchNextTask('a b&c', 0, { fetchFn })
-      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=a%20b%26c')
+      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=a%20b%26c', auth)
     })
 
     test.each(['stop_signal', 'pal', 'flanker'] as const)('a server payload of the newer exercise %s is accepted', async (schema) => {
@@ -149,7 +153,7 @@ describe('fetchNextTask', () => {
       vi.stubEnv('VITE_USE_MOCKS', 'false')
       const fetchFn = vi.fn(async (_url: string) => okResponse(stroop))
       await fetchNextTask('u1', 0, { fetchFn })
-      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=u1')
+      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=u1', auth)
     })
 
     test('mock mode with the setting on: the Stroop fixture uses the cvd_safe inks; other tasks are untouched', async () => {
@@ -168,8 +172,9 @@ describe('fetchNextTask', () => {
       useDevicePrefs.setState({ cvdSafe: true })
       vi.stubEnv('VITE_USE_MOCKS', 'false')
       const fetchFn = vi.fn(async (_url: string) => okResponse(stroop))
+      seedPair('a b')
       const task = await fetchNextTask('a b', 0, { fetchFn })
-      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=a%20b&inks=cvd_safe')
+      expect(fetchFn).toHaveBeenCalledWith('/v1/tasks/next?user_id=a%20b&inks=cvd_safe', auth)
       expect((task.params as StroopParams).colors).toEqual(['blue', 'yellow', 'red', 'black'])
     })
 
@@ -206,6 +211,7 @@ describe('getUserId', () => {
     vi.restoreAllMocks()
     forgetUserId() // also drops the in-memory fallback id
     localStorage.clear()
+    markPurged()
   })
 
   const blockStorage = () =>
@@ -213,57 +219,57 @@ describe('getUserId', () => {
       throw new Error('denied')
     })
 
-  test('is stable across calls via localStorage', () => {
-    const id = getUserId()
+  test('is stable across calls via localStorage', async () => {
+    const id = await getUserId()
     expect(id).toMatch(/^[0-9a-f-]{36}$/)
     expect(localStorage.getItem('aura_uid')).toBe(id)
-    expect(getUserId()).toBe(id)
+    expect(await getUserId()).toBe(id)
   })
 
-  test('an invalid stored id is replaced', () => {
+  test('an invalid stored id is replaced', async () => {
     for (const bad of ['../etc', 'x'.repeat(65), '']) {
       localStorage.setItem('aura_uid', bad)
-      const id = getUserId()
+      const id = await getUserId()
       expect(id).toMatch(/^[0-9a-f-]{36}$/)
       expect(localStorage.getItem('aura_uid')).toBe(id)
     }
   })
 
-  test('works without crypto.randomUUID', () => {
+  test('works without crypto.randomUUID', async () => {
     const real = globalThis.crypto
     vi.stubGlobal('crypto', { getRandomValues: real.getRandomValues.bind(real) })
     try {
-      expect(getUserId()).toMatch(/^[0-9a-f]{32}$/)
+      expect(await getUserId()).toMatch(/^[0-9a-f]{32}$/)
     } finally {
       vi.unstubAllGlobals()
     }
   })
 
-  test('returns a fresh id when storage throws', () => {
+  test('returns a fresh id when storage throws', async () => {
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
       throw new Error('denied')
     })
-    expect(getUserId()).toMatch(/^[0-9a-f-]{36}$/)
+    expect(await getUserId()).toMatch(/^[0-9a-f-]{36}$/)
   })
 
-  test('without storage, the id stays the same for the page load', () => {
+  test('without storage, the id stays the same for the page load', async () => {
     blockStorage()
-    const id = getUserId()
-    expect(getUserId()).toBe(id)
+    const id = await getUserId()
+    expect(await getUserId()).toBe(id)
   })
 
-  test('forgetUserId removes the stored id, so the next one is new', () => {
-    const id = getUserId()
+  test('forgetUserId removes the stored id, so the next one is new', async () => {
+    const id = await getUserId()
     forgetUserId()
     expect(localStorage.getItem('aura_uid')).toBeNull()
-    expect(getUserId()).not.toBe(id)
+    expect(await getUserId()).not.toBe(id)
   })
 
-  test('forgetUserId also drops the in-memory id used without storage', () => {
+  test('forgetUserId also drops the in-memory id used without storage', async () => {
     blockStorage()
-    const id = getUserId()
+    const id = await getUserId()
     forgetUserId()
-    expect(getUserId()).not.toBe(id)
+    expect(await getUserId()).not.toBe(id)
   })
 })
 

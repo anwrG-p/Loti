@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { tracker } from '../features/assessment/telemetry/tracker'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Mic, MicOff, RotateCcw, Volume2, VolumeX } from 'lucide-react'
@@ -256,9 +257,7 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
       {brain.enabled && coachConsent === 'pending' && (
         <div data-testid="coach-consent-banner" className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface px-4 py-3">
           <p className="text-sm text-ink">Let Loti use AI to reply to your questions.</p>
-          <Button size="sm" variant="secondary" onClick={() => tracker.setCoachConsent(true)}>
-            Enable AI replies
-          </Button>
+          <Link className="focus-ring text-brand underline" to="/privacy">Choose in Privacy</Link>
         </div>
       )}
 
