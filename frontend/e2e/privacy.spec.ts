@@ -92,6 +92,7 @@ test.describe('Page 13: Privacy (/privacy)', () => {
     expect(Object.keys(data.localStorage).sort()).toEqual([
       'aura_delete_pending',
       'aura_uid',
+      'aura_withdraw_pending',
       'synapsetwin_age_band',
       'synapsetwin_consent_coach_v2',
       'synapsetwin_consent_v1',
