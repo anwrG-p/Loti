@@ -1,5 +1,5 @@
 import { tracker } from '../features/assessment/telemetry/tracker'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Mic, MicOff, RotateCcw, Volume2, VolumeX } from 'lucide-react'
 import { Loti } from '../components/features/characters'
 import { useCharacterMotion } from '../components/features/characters/shared'
@@ -26,9 +26,9 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
   const context = useLotiContext()
   const run = useLotiActions()
   const motion = useCharacterMotion()
-  const { turns, current, begin, record, clear } = useLotiSession()
+  const { turns, current, begin, record, clear, generation } = useLotiSession()
   const [talking, setTalking] = useState(true)
-  const [coachConsent, setCoachConsent] = useState(() => tracker.getStatus().coachConsent === 'granted')
+  const coachConsent = useSyncExternalStore((notify) => tracker.subscribe(notify), () => tracker.getStatus().coachConsent)
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [collaboration, setCollaboration] = useState<CollaborationData | null>(null)
@@ -60,10 +60,6 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
     stop: stopVoice,
   } = useVoiceCoach()
 
-  const grantConsent = () => {
-    tracker.setCoachConsent(true)
-    setCoachConsent(true)
-  }
   const focusNext = useRef<'chips' | 'log' | 'input' | null>(null)
   const chipsRef = useRef<HTMLDivElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
@@ -133,10 +129,13 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
 
     const activeQuestion = current ?? { id: `q-${Date.now()}`, text: '', choices: [] }
     const userChoice: LotiChoice = { id: `typed-${Date.now()}`, label: trimmed }
+    const stale = () => generation !== useLotiSession.getState().generation
+    let shareable = false
 
     try {
-      const shownTranscript = turns.map((t) => ({ from: t.from, text: t.text }))
-      const reply = await brain.ask(trimmed, context, shownTranscript)
+      const shownTranscript = turns.filter((t) => t.shareable).map(({ from, text }) => ({ from, text }))
+      const reply = await brain.ask(trimmed, context, shownTranscript, () => { shareable = true })
+      if (stale()) return
       const nextMessage: LotiMessage = reply ?? {
         id: 'reply',
         pose: 'talk',
@@ -146,21 +145,19 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
           { id: 'strategy', label: 'More exercises', action: { kind: 'navigate', to: '/train' } },
         ],
       }
-      record(activeQuestion, userChoice, nextMessage)
+      record(activeQuestion, userChoice, nextMessage, shareable)
     } catch {
+      if (stale()) return
       record(activeQuestion, userChoice, {
         id: 'offline-reply',
         pose: 'idle',
         text: "I'm here with you. What would you like to explore next?",
         choices: [],
-      })
+      }, false)
     } finally {
       setSending(false)
       setTalking(false)
       focusNext.current = 'log'
-      fetchCollaborationScore().then((data) => {
-        if (data) setCollaboration(data)
-      })
     }
   }
 
@@ -256,10 +253,10 @@ export default function CoachPage({ brain = coachBrain }: { brain?: CoachBrain }
         </div>
       )}
 
-      {brain.enabled && !coachConsent && (
+      {brain.enabled && coachConsent === 'pending' && (
         <div data-testid="coach-consent-banner" className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface px-4 py-3">
           <p className="text-sm text-ink">Let Loti use AI to reply to your questions.</p>
-          <Button size="sm" variant="secondary" onClick={grantConsent}>
+          <Button size="sm" variant="secondary" onClick={() => tracker.setCoachConsent(true)}>
             Enable AI replies
           </Button>
         </div>

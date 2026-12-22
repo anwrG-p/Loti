@@ -11,7 +11,7 @@
 
 Conventional digital cognitive assessment tools suffer from three fundamental limitations: (1) **the reliability paradox**, where classical experimental difference scores fail to capture stable individual variance; (2) **measurement noise in unconstrained web environments**, caused by display refresh disparities, motor response artifacts, and practice familiarity; and (3) **clinical anxiety and stigmatization**, where rigid diagnostic labels induce user disengagement. 
 
-In this work, we introduce **Loti**, a calm, closed-loop cognitive training and assessment architecture that reconciles rigorous psychometrics with user empowerment. Loti delivers 11 web-accessible neuropsychological exercise paradigms governed by an adaptive procedural generation engine paired with mathematical solvers proving single-solution validity. Cognitive state is continuously modeled using a **Soft-Anchored Temporal Joint-Embedding Predictive Architecture (SAT-JEPA)** digital twin alongside **Bounded Dynamic Gaussian Mixture Model (GMM)** clustering with Schmitt-trigger hysteresis. Guidance is delivered by an explainable, non-clinical AI coach bounded by a 4-tier defense-in-depth safety hierarchy. Loti operates on a strictly non-biometric default, incorporates anonymous device identifiers, client-side scoring, and guarantees full compliance with GDPR and EU AI Act regulations.
+In this work, we introduce **Loti**, a calm, closed-loop cognitive training and assessment architecture that reconciles rigorous psychometrics with user empowerment. Loti delivers 11 web-accessible neuropsychological exercise paradigms governed by an adaptive procedural generation engine paired with mathematical solvers proving single-solution validity. Cognitive state is continuously modeled using a **Soft-Anchored Temporal Joint-Embedding Predictive Architecture (SAT-JEPA)** digital twin alongside **Bounded Dynamic Gaussian Mixture Model (GMM)** clustering with Schmitt-trigger hysteresis. Guidance is delivered by an explainable, non-clinical AI coach bounded by a 4-tier defense-in-depth safety hierarchy. Loti operates on a strictly non-biometric default, incorporates anonymous device identifiers, and client-side scoring, and lets users export and delete their data. It has had no legal compliance review.
 
 ---
 
@@ -67,7 +67,7 @@ Traditional computerized cognitive testing subjects individuals to anxiety-induc
 3. **Rigorous Uncertainty & Scientific Truth (ADR 0001):**  
    Real human cognitive performance is inherently noisy. Loti represents performance as interval estimates (score $\pm$ uncertainty $\sigma$) rather than deceptive point estimates. Forward projection ribbons are kept strictly in shadow mode until empirically validated on human cohorts.
 4. **Zero Server-Side Emotion Recognition (ADR 0002 & EU AI Act Art 50(3)):**  
-   Affective support (Momo the Dolphin) relies on client-side heuristic mood proposals that users can freely adjust. Telemetry jitter is never fed into server-side emotion recognition models, fully protecting user autonomy and privacy under EU AI Act Annex III regulations.
+   Affective support (Momo the Dolphin) relies on client-side heuristic mood proposals that users can freely adjust. Telemetry jitter is never fed into server-side emotion recognition models, so mood stays on the user's device. This is a design choice, not a legal compliance claim.
 
 ---
 
@@ -89,12 +89,12 @@ Loti operates as a decoupled, multi-tier distributed platform:
 │ • EMA Target Encoder (τ=0.996)  │                    │ • 4-Layer Crisis Intervention   │                    │ • TimedBloom Deduplication      │
 │ • Split-Conformal Calibrations  │                    │ • Strict Banned-Terms Linter    │                    │ • 100% WCAG AAA Design Tokens   │
 │ • Bounded Dynamic GMM ($k^*$)   │                    │ • Reliable Change Index (RCI)   │                    │ • Dynamic Colorblind Ink Sets   │
-│ • Schmitt-Trigger Hysteresis    │                    │ • Two-Tier Stereotype Shield    │                    │ • 3,100+ Automated Tests Suite  │
+│ • Schmitt-Trigger Hysteresis    │                    │ • Two-Tier Stereotype Shield    │                    │ • Automated Python and UI Tests │
 └─────────────────────────────────┘                    └─────────────────────────────────┘                    └─────────────────────────────────┘
 ```
 
-1. **Continuous Assessment Execution (`frontend/src/features/assessment/`):** 11 web-accessible cognitive exercises recording sub-millisecond reaction times, trial accuracy, hesitation jitter, and motor dynamics.
-2. **Behavioral Feature Engineering & SAT-JEPA Digital Twin (`brain_twin_jepa/`):** Extracts 14 canonical behavioral features per session, fits soft-anchored joint-embedding predictive representations, and projects future trajectories with conformal bounds.
+1. **Continuous Assessment Execution (`frontend/src/features/assessment/`):** 11 web-accessible cognitive exercises recording reaction times, trial accuracy, hesitation jitter, and motor dynamics.
+2. **Behavioral Feature Engineering & SAT-JEPA Digital Twin (`brain_twin_jepa/`):** Extracts 13 session features (5 pillar scores, 5 coverages, gap, time of day), fits soft-anchored joint-embedding predictive representations, and projects future trajectories with conformal bounds.
 3. **Dynamic Archetype Clustering (`clustering_engine/`):** Bounded Gaussian Mixture Models with automatic $k^*$ model selection via Bayesian Information Criterion (BIC), cluster mass gating ($w_k \ge 0.05$), and Schmitt-trigger hysteresis.
 4. **Explainable AI Coach (`ai_coach/`):** Conversational agent (Loti the Axolotl) featuring 4-tier defense-in-depth safety guardrails, dynamic collaboration scoring, and transparent adaptation justifications.
 5. **Procedural Assessment Generator & Cache Dispatcher (`dynamic_cache/`):** 11 procedural generators backed by mathematical solvers, delivering pre-validated, single-solution puzzles in $<10\text{ ms}$ from hot priority queues.
@@ -164,8 +164,8 @@ x_{t+1} (Next Session)    ──────► [ Target Encoder f_θ̄ ] ──
    $$\bar{\theta}_t = \tau \bar{\theta}_{t-1} + (1 - \tau) \theta_t, \quad \tau = 0.996$$
 3. **Learned Leaky Temporal Integrator:** Human cognitive adaptation exhibits temporal inertia. State memory evolves as:
    $$\bar{s}_t = a \odot \bar{s}_{t-1} + (1 - a) \odot e_t, \quad a = \sigma(\mathbf{w}_a)$$
-4. **Soft-Anchor Regularizer:** Prevents representation collapse to trivial constant representations without requiring contrastive negative pairs:
-   $$\mathcal{L}_{\text{anchor}} = \frac{1}{d} \sum_{j=1}^d \max(0, \gamma - \text{Var}(s_{:, j}))$$
+4. **Soft Anchor:** A linear readout of the latent predicts the session's 5 pillar scores, and its masked squared error ties the latent to measured quantities (only the pillars scored that session count):
+   $$\mathcal{L}_{\text{anchor}} = \frac{1}{|M|} \sum_{(t, p) \in M} \left(W e_t + b - y_t\right)_p^2$$
 5. **Conformal Uncertainty Prediction:** Forward projections carry split-conformal interval estimates (shadow mode only; coverage is not yet reliably at nominal, so they are not presented as calibrated):
    $$\hat{y}_{t+h} \pm q_{1-\alpha} \cdot \sqrt{\text{Var}_h}, \quad \text{Var}_h = a + b \cdot h$$
 
@@ -243,11 +243,13 @@ Loti provides natural-language coaching through an axolotl companion bounded by 
 Quantifies how effectively the user collaborates with the AI guide:
 $$S_{\text{collab}} = \sum_{i=1}^5 w_i \cdot V_i, \quad \sum_{i=1}^5 w_i = 1.0$$
 
-- **Clarification ($20\%$):** Proactively clarifying objectives before attempting complex tasks.
-- **Critical Verification ($25\%$):** Autonomously checking answers rather than blindly accepting AI hints.
-- **Iteration ($20\%$):** Adapting strategy following mistakes.
-- **Autonomy ($20\%$):** Attempting exercises unprompted before requesting hints.
-- **Responsible Use ($15\%$):** Adhering to rest boundaries and healthy pacing.
+The served score weighs equally the dimensions the messages give evidence for (at least 3 of the 5, 2 messages each), and needs at least 10 typed messages. The scorer also holds a weight table per practice style, which the API does not use today.
+
+- **Clarification:** Proactively clarifying objectives before attempting complex tasks.
+- **Critical Verification:** Autonomously checking answers rather than blindly accepting AI hints.
+- **Iteration:** Adapting strategy following mistakes.
+- **Autonomy:** Attempting exercises unprompted before requesting hints.
+- **Responsible Use:** Adhering to rest boundaries and healthy pacing.
 
 ---
 
@@ -265,7 +267,7 @@ $$S_{\text{collab}} = \sum_{i=1}^5 w_i \cdot V_i, \quad \sum_{i=1}^5 w_i = 1.0$$
 
 ## 9. Conclusion
 
-Loti demonstrates that digital cognitive assessment does not require compromising between psychometric validity, user trust, and engineering performance. By combining procedural algorithmic generation, hardware-accurate timing, self-supervised representation learning (SAT-JEPA), and defense-in-depth safety guardrails, Loti establishes an open, production-ready foundation for the next generation of cognitive growth applications.
+Loti demonstrates that digital cognitive assessment does not require compromising between psychometric validity, user trust, and engineering performance. By combining procedural algorithmic generation, self-supervised representation learning (SAT-JEPA), and defense-in-depth safety guardrails, Loti is an open research prototype for the next generation of cognitive growth applications.
 
 ---
 

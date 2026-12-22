@@ -232,12 +232,40 @@ describe('Tracker', () => {
     trackers.push(t)
     return t
   }
-  beforeEach(() => vi.useFakeTimers())
+  beforeEach(() => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    vi.useFakeTimers()
+  })
   afterEach(() => {
+    vi.unstubAllEnvs()
     trackers.forEach((t) => t.destroy())
     trackers = []
     Reflect.deleteProperty(document, 'visibilityState') // back to jsdom's own getter
     vi.useRealTimers()
+  })
+
+  test('mock trials reach local results but neither fetch nor beacon, even with consent', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'true')
+    const fetchFn = okFetch()
+    const beacon = vi.fn(() => true)
+    const storage = memStorage(stored([full(0)]))
+    const t = make({ fetchFn, beacon, storage, batchSize: 1 })
+    const local = vi.fn()
+    t.onEvent(local)
+    const event = full(1)
+    t.push(event)
+    await t.flush()
+    t.flushBeacon()
+    expect(local).toHaveBeenCalledWith(event)
+    expect.soft(fetchFn).not.toHaveBeenCalled()
+    expect.soft(beacon).not.toHaveBeenCalled()
+    expect(storage.getItem(KEY)).toBe(JSON.stringify([full(0)]))
+  })
+
+  test('demo trials left in an old queue are dropped, real ones kept', async () => {
+    const fetchFn = okFetch()
+    const t = make({ fetchFn, storage: memStorage(stored([{ ...full(0), task_id: 'mock-stroop-1' }, full(1)])) })
+    expect(t.getStatus().queuedCount).toBe(1)
   })
 
   test('push flushes at batchSize', async () => {
@@ -1041,7 +1069,15 @@ describe('Tracker', () => {
   })
 
   describe('consent per purpose (research #6)', () => {
-    const COACH_KEY = 'synapsetwin_consent_coach_v1'
+    const COACH_KEY = 'synapsetwin_consent_coach_v2'
+    test.each(['granted', 'denied'])('retires the legacy coach %s choice, carrying forward only refusal', (choice) => {
+      const legacy = 'synapsetwin_consent_coach_v1'
+      const storage = memStorage({ [legacy]: choice })
+      const t = make({ storage })
+      expect(t.getStatus().coachConsent).toBe(choice === 'denied' ? 'denied' : 'pending')
+      expect(storage.getItem(legacy)).toBeNull()
+      expect(storage.getItem(COACH_KEY)).toBe(choice === 'denied' ? 'denied' : null)
+    })
     // Every path that could send: the timer, online, pagehide, hidden, a beacon and a flush.
     async function trySendEverything(t: Tracker) {
       await vi.advanceTimersByTimeAsync(10 * 60_000)

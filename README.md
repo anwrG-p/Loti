@@ -80,7 +80,7 @@ $$S_{\text{collab}} = \sum_{i=1}^5 w_i(s_t) \cdot V_i, \quad \text{where} \quad 
 - **Autonomy ($V_4$):** Independent problem-solving initiative prior to requesting hints.
 - **Responsible Use ($V_5$):** Recognizing non-clinical system scope and demonstrating healthy digital training habits.
 
-The weights $w_i$ depend on the user's active GMM practice tier (the table is in `ai_coach/collaboration_scorer.py`) (Explorer, Practitioner, Strategist) while enforcing a 10-turn minimum threshold to prevent small-sample distortion.
+The served score weighs equally the dimensions the messages give evidence for (at least 3 of the 5, 2 messages each), and needs at least 10 typed messages. A weight table per practice style exists in `ai_coach/collaboration_scorer.py`, but the API does not use it today.
 
 ---
 
@@ -149,13 +149,13 @@ On Windows, `scripts/run_dev.ps1` starts both servers concurrently.
 
 | Variable | Location | Default | Purpose |
 | :--- | :--- | :--- | :--- |
-| `VITE_USE_MOCKS` | `frontend/.env` | `true` | When `true`, runs frontend completely offline; set `false` for live backend. |
+| `VITE_USE_MOCKS` | `frontend/.env` | `true` | When `true`, exercises come from bundled examples and need no backend; set `false` for the live backend. |
 | `VITE_LOTI_COACH` | `frontend/.env` | `off` | Set to `on` to enable conversational AI coach chat with Gemini. |
 | `GEMINI_API_KEY` | `backend/.env` | *(empty)* | Google Gemini API key powering AI coach dialogue and variant generation. |
 | `CORS_ALLOW_ORIGINS` | `backend/.env` | `http://localhost:5173` | Allowed CORS origins for the FastAPI server. |
 | `TELEMETRY_DIR` | `backend/.env` | `data/raw/telemetry` | Directory storing local anonymized JSONL telemetry files. |
 | `STATE_BUS_DIR` | `backend/.env` | `data/processed/state_bus` | Directory storing state bus transitions. |
-| `CLUSTER_MODEL_PATH` | `backend/.env` | `models/clustering/gmm.json` | Path to fitted 9-archetype GMM model file. |
+| `CLUSTER_MODEL_PATH` | `backend/.env` | `models/clustering/gmm.json` | Path to the fitted GMM model file. |
 | `TWIN_CHECKPOINT` | `backend/.env` | `models/checkpoints/sat_jepa.pt` | Path to PyTorch SAT-JEPA checkpoint. |
 
 ### Running with Docker Compose
@@ -163,6 +163,8 @@ On Windows, `scripts/run_dev.ps1` starts both servers concurrently.
 ```bash
 docker compose up --build
 ```
+
+The build installs PyTorch and trains the served models on synthetic users, so the first one is slow (over 10 minutes) and the image is about 1.8 GB.
 
 The backend container runs as a non-root user (`uid 10001`) with isolated Docker named volumes (`telemetry`, `task_registry`, `coach`, `llm_variants`, `state_bus`).
 
@@ -182,7 +184,7 @@ Runs 5 automated gates:
 1. `npm run lint:tokens`: Ensures 100% design token usage (no hardcoded styles).
 2. `npm run lint:copy`: Verifies UI copy passes zero-guilt, non-clinical terminology rules.
 3. `npm run check:contrast`: Verifies all light & dark semantic pairs pass WCAG 2.1 AAA contrast.
-4. `npm run test`: Executes the complete Vitest suite (70 test files, 1,460+ tests).
+4. `npm run test`: Runs the Vitest suite.
 5. `npm run build`: Compiles TypeScript and builds the production bundle with Vite.
 
 ### Backend Checks
@@ -191,7 +193,7 @@ Runs 5 automated gates:
 # Run all Python suites from repository root
 pytest -q
 ```
-Runs 1,650+ unit and integration tests across `tests/`, `backend/tests/`, `ai_coach/tests/`, `dynamic_cache/tests/`, `clustering_engine/tests/`, and `brain_twin_jepa/tests/`.
+Runs the unit and integration tests in `tests/`, `backend/tests/`, `ai_coach/tests/`, `dynamic_cache/tests/`, `clustering_engine/tests/`, and `brain_twin_jepa/tests/`.
 
 ### Documentation Link Verification
 

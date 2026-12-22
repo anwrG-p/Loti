@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import type { TelemetryEvent } from '../assessment/telemetry/types'
 import { newId } from '../assessment/tasks/taskSource'
 import { isInputId, type InputScore, type TaskScores } from './pillars'
-import { isLowEffort, taskScores } from './taskScores'
+import { isStale, writeShared } from '../privacy/crossTabPurge'
+import { isLowEffort, isScored, taskScores } from './taskScores'
 
 /* Completed sessions on this device (R5): each one's per-input scores from taskScores(). Versioned
    like the goals slice and cleared by the privacy purge. Member 3's server profile can replace it. */
@@ -66,7 +67,7 @@ export function loadSessions(): SessionRecord[] {
 
 function save(sessions: SessionRecord[]) {
   try {
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ version: VERSION, sessions }))
+    writeShared(SESSIONS_KEY, JSON.stringify({ version: VERSION, sessions }))
   } catch {
     // Storage full or blocked: the sessions still live for this visit.
   }
@@ -95,8 +96,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     omitted), so a discarded attempt never counts. Returns whether a session was added. Shared by the
     baseline and the task runner. */
 export function saveRun(events: readonly TelemetryEvent[], taskIds?: Iterable<string>): boolean {
+  if (isStale()) return false // another tab deleted the data this run belongs to; this one is about to reload
   const ids = taskIds ? new Set(taskIds) : null
-  const own = ids ? events.filter((e) => ids.has(e.task_id)) : events
+  const own = events.filter((e) => isScored(e) && (!ids || ids.has(e.task_id)))
   const inputs = taskScores(own)
   if (Object.keys(inputs).length === 0) return false
   const low_effort = isLowEffort(own)

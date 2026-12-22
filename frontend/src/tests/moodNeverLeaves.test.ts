@@ -15,10 +15,12 @@ const MOOD_WORDS = /mood|emotion|frustrat|fatigu|tired|hesitan|energized|calm_fl
 afterEach(() => {
   useEmilyStore.getState().reset()
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('the mood never leaves the device (ADR 0002)', () => {
   it('a telemetry event and the body sent to the server hold no mood, even with a strained guess', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
     useEmilyStore.getState().setManualEmotion('frustrated')
     const rec = new TrialRecorder({ user_id: 'u', session_id: 's', task_id: 't', dimension: 'executive_function', voice_opt_in: false })
     rec.start(0)

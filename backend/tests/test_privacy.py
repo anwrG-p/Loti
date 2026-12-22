@@ -139,6 +139,26 @@ def test_export_finds_a_file_written_under_another_case(tmp_path):
     # Export uses the same owner match as delete, so it never misses what delete would remove.
     (tmp_path / "U1.jsonl").write_bytes(b'{"a": 1}\n')
     assert export_user("u1", tmp_path, coach_directory=tmp_path / "coach") == b'{"a": 1}\n'
+    # An exact lowercase lookup would miss this second file even on Windows.
+    (tmp_path / "U1.more.jsonl").write_bytes(b'{"a": 2}\n')
+    assert export_user("U1", tmp_path, coach_directory=tmp_path / "coach") == b'{"a": 1}\n{"a": 2}\n'
+
+
+def test_export_includes_owned_state_in_both_stores_within_byte_limit(tmp_path):
+    coach = tmp_path / "coach"
+    coach.mkdir()
+    (tmp_path / "U1.profile.json").write_text('{\n  "level": 2\n}')
+    (tmp_path / "u10.profile.json").write_text('{"other": true}')
+    (coach / "u1.extra.bin").write_bytes(b"\xff")
+    data = export_user("U1", tmp_path, coach_directory=coach)
+    assert data is not None and data.endswith(b"\n")
+    assert [json.loads(line) for line in data.splitlines()] == [
+        {"record": "file", "user_id": "u1", "name": "U1.profile.json", "data": {"level": 2}},
+        {"record": "file", "user_id": "u1", "name": "u1.extra.bin", "base64": "/w=="},
+    ]
+    assert export_user("u1", tmp_path, max_bytes=len(data), coach_directory=coach) == data
+    with pytest.raises(telemetry_store.ExportTooLarge):
+        export_user("u1", tmp_path, max_bytes=len(data) - 1, coach_directory=coach)
 
 
 def test_user_key_is_the_one_place_ids_are_lowercased():

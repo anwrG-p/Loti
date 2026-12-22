@@ -79,7 +79,7 @@ OFFLINE_SCORE_REPLY = (
 OFFLINE_PUSHBACK_REPLY = (
     "External distractions definitely impact your focus."
     + BUBBLE_SEPARATOR
-    + "I've increased the uncertainty on that session."
+    + "One distracted round tells us little about you."
     + BUBBLE_SEPARATOR
     + "Thanks for verifying your real context."
 )
@@ -237,7 +237,7 @@ class AICoachAgent:
                 "- The user recently exhibited rapid tapping/button mashing on an exercise.\n"
                 "- Acknowledge that rushing happens when feeling distracted, frustrated, or overwhelmed.\n"
                 "- Be warm, validating, and calming. Suggest a brief pause or deep breath.\n"
-                "- Reassure them that their score was protected with high uncertainty so it won't hurt their training.\n"
+                "- You may say that one rushed round tells us little about what they can do. Never say that their score was protected, removed or left out: it still counts.\n"
             )
         guardrail_mandate = self.guardrail.get_system_prompt_guardrails()
 

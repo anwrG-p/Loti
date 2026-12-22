@@ -37,21 +37,25 @@ OU drift, AR(1) day state, fatigue, forgetting and drift-diffusion RTs are defer
 - **F1 (tuning):** 1PL, `P = σ(a − b(radicals))`, `b` additive in the radicals.
 - **F2 (held out):** guessing floor `1 / n_options`, per-item discrimination, and an `n_vary × n_dist`
   interaction that an additive model omits. `f2.py` is sealed: its SHA-256 is committed in
-  `HELDOUT.sha256` and checked by a test. Nothing may be tuned on F2 output.
+  `HELDOUT.sha256` and checked by a test. Nothing may be tuned on F2 output. A run on F2 is refused
+  until `sim/PREREGISTRATION.md` has a `Filed: <url>` line and `f2.py` still matches its hash.
 
 ## Probes
 
 When enabled, every `probe_every`-th trial the simulator also gives the learner one fixed procedural
-probe item (fixed level and seed list, the same for every learner). Probe responses are logged with
+probe item. The set of items (fixed level and seed list) is the same for every learner, and each learner
+gets it in their own seeded order, so item difficulty has no shared trend over time. Probe responses are logged with
 `probe = 1` and **never** reach the dispatcher, the staircase or (in Phase 2) the gate. The probes in
 this phase are evaluation probes. Anchoring probes for Phase 2 will be a separate set.
 
 ## Analysis (`sim/analysis.py`)
 
-The progress signals are rolling accuracy on served items, the served controller level and probe
-accuracy, each against true ability. Slopes are per user after a warm-up, then averaged with a
-bootstrap CI across users. A signal counts as **flat** only if its CI lies inside the pre-specified
-negligible band, **±0.02 accuracy per 100 trials** (and ±0.05 controller level per 100 trials). The
+The progress signals are accuracy on served items, the served controller level and probe accuracy,
+each against true ability. A slope is the OLS slope of the trial-by-trial values (correct is 0 or 1, no
+rolling window), per user after a warm-up. Slopes are averaged with a bootstrap CI across users. The
+negligible band is pre-specified: **±0.02 accuracy per 100 trials** (and ±0.05 controller level per 100
+trials). A signal is **flat** if its CI lies inside the band, **changing** if the CI lies wholly outside
+it, and **inconclusive** otherwise or with fewer than 20 users. The
 flatline finding is a reported outcome, never a test that must pass.
 
 ## Phase 2 will add

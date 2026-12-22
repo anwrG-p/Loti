@@ -125,7 +125,7 @@ function node(id: string, ctx: LotiContext): LotiMessage | null {
       return {
         id,
         pose: 'talk',
-        text: 'That happens! We protected your score. Take a moment before the next round.',
+        text: 'That happens! That round may not show what you can do. Take a moment before the next one.',
         choices: [{ id: 'train', label: 'Take a breath', action: train(ctx) }],
       }
     case 'mashing-rushed':

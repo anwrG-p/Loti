@@ -10,13 +10,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dynamic_cache.cache_dispatcher import TelemetryTrials, Trial
+from dynamic_cache.cache_dispatcher import START_THETA, TelemetryTrials, Trial
 from dynamic_cache.generators import generate
+from sim import families
 from sim.analysis import summarize
-from sim.closed_loop import Config, TrialLog, run
+from sim.closed_loop import PROBE_LEVEL, Config, TrialLog, run
 from sim.families import f1, f2
-from sim.learners import Learner, make_learner
+from sim.learners import PRESETS, Learner, make_learner
 from sim.matrix_model import radicals
+from sim.run import pip_freeze
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,7 +35,7 @@ def test_planted_dynamics_are_exact():
     leap = Learner("leap", 0.0, gain=0.5, leap_at=120, leap=1.0)
     assert leap.ability(120) - leap.ability(119) == pytest.approx(1.0, abs=0.01)
     learning = [Learner("learning", -1.0, gain=1.5).ability(t) for t in range(0, 400, 40)]
-    assert learning == sorted(learning) and learning[-1] < -1.0 + 1.5
+    assert learning == pytest.approx([-1.0 + 1.5 * (1 - math.exp(-t / 120)) for t in range(0, 400, 40)])
 
 
 def test_learner_draws_are_seeded():
@@ -74,6 +76,26 @@ def test_heldout_family_is_sealed():
     # CRLF-normalised, so a Windows checkout hashes like CI's.
     digest = hashlib.sha256((ROOT / "sim/families/f2.py").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     assert digest == (ROOT / "sim/families/HELDOUT.sha256").read_text().strip()
+
+
+def test_heldout_family_runs_only_after_a_filed_preregistration(monkeypatch, tmp_path):
+    # A stand-in file under the seal, so this test draws nothing from the real F2.
+    body, prereg, seal = tmp_path / "f2.py", tmp_path / "PREREGISTRATION.md", tmp_path / "seal"
+    body.write_bytes(b"x = 1\n")
+    seal.write_text(hashlib.sha256(b"x = 1\n").hexdigest() + "\n")
+    monkeypatch.setattr(families, "PREREGISTRATION", prereg)
+    monkeypatch.setattr(families, "SEAL", seal)
+    monkeypatch.setitem(families.HELD_OUT, "f2", body)
+    with pytest.raises(PermissionError, match="pre-registration"):
+        run(Config(users_per_preset=1, trials=1, family="f2"), seed=1)
+    prereg.write_text("# Draft\nFiled: not yet\n")
+    with pytest.raises(PermissionError, match="pre-registration"):
+        families.response_family("f2")
+    prereg.write_text("# Plan\nFiled: https://osf.io/abcde\n")
+    assert families.response_family("f2") is families.FAMILIES["f2"]
+    body.write_bytes(b"x = 2\n")
+    with pytest.raises(PermissionError, match="no longer matches"):
+        families.response_family("f2")
 
 
 # --- the loop ---------------------------------------------------------------------------------------
@@ -119,7 +141,52 @@ class JsonlLog(TrialLog):
 
 def test_in_memory_trials_step_the_staircase_like_real_telemetry(tmp_path):
     cfg = Config(users_per_preset=2, trials=130, presets=("learning", "leap"))
-    assert run(cfg, seed=9) == run(cfg, seed=9, log=JsonlLog(tmp_path))
+    rows = run(cfg, seed=9)
+    assert rows == run(cfg, seed=9, log=JsonlLog(tmp_path))
+    for user in {r["user"] for r in rows}:  # equal because it stepped alike, not because it never stepped
+        assert len({r["served_level"] for r in rows if r["user"] == user}) > 1
+
+
+def test_in_memory_trials_skip_llm_variants_like_real_telemetry(tmp_path):
+    memory, real = TrialLog(), JsonlLog(tmp_path)
+    for k, task_id in enumerate(["matrix-7-abcdef0123", "matrix-llm-0123456789abcdef"] * 10):
+        trial = Trial(True, f"2027-01-04T09:00:{k:02d}+00:00|s0|{task_id}|{k}")
+        memory.add("u", trial)
+        real.add("u", trial)
+    assert memory("u", "matrix") == real("u", "matrix")
+    assert len(memory("u", "matrix")) == 10
+
+
+def test_a_learner_does_not_depend_on_who_else_is_in_the_run():
+    alone = run(Config(users_per_preset=1, trials=40, presets=("leap",), probe_every=10), seed=6)
+    crowd = run(Config(users_per_preset=2, trials=40, presets=("learning", "leap"), probe_every=10), seed=6)
+    assert alone == [r for r in crowd if r["user"] == "leap-0"]
+    assert len({r["true_ability"] for r in crowd if r["t"] == 0}) == 4  # and no two learners share a stream
+
+
+def test_probe_items_are_shared_but_their_order_is_not():
+    rows = run(Config(users_per_preset=3, trials=100, presets=("stationary",), probe_every=10), seed=6)
+    orders = [[r["task_id"] for r in rows if r["probe"] and r["user"] == f"stationary-{i}"] for i in range(3)]
+    assert len(orders[0]) == 10 and sorted(orders[0]) == sorted(orders[1]) == sorted(orders[2])
+    assert orders[0] != orders[1] and orders[1] != orders[2]
+    assert {r["served_level"] for r in rows if r["probe"]} == {PROBE_LEVEL}
+
+
+def test_steps_are_collected():
+    steps = []
+    rows = run(Config(users_per_preset=1, trials=60, presets=("stationary",)), seed=5, steps=steps)
+    levels = [r["served_level"] for r in rows]
+    assert levels[0] == START_THETA["matrix"]
+    assert [(s["old_level"], s["new_level"]) for s in steps] == [(a, b) for a, b in zip(levels, levels[1:]) if a != b] != []
+
+
+@pytest.mark.parametrize("bad", [
+    {"presets": ["leap", "leap"]}, {"presets": []}, {"presets": ["nope"]}, {"family": "f9"}, {"users_per_preset": 0},
+    {"trials": 0}, {"session_trials": 0}, {"probe_every": -1}, {"trials": 10.5}, {"trials": True}, {"typo": 1},
+])
+def test_bad_configs_are_refused(bad):
+    with pytest.raises(ValueError):
+        Config.from_json(bad)
 
 
 def test_same_seed_same_bytes_and_the_cli_runs_outside_pytest(tmp_path):
@@ -133,8 +200,22 @@ def test_same_seed_same_bytes_and_the_cli_runs_outside_pytest(tmp_path):
     first = cli(1, tmp_path / "a")
     assert first == cli(1, tmp_path / "b")
     assert first != cli(2, tmp_path / "c")
+    with pytest.raises(subprocess.CalledProcessError):  # never a new run beside an old summary
+        cli(2, tmp_path / "a")
+    assert (tmp_path / "a" / "trials.csv").read_bytes() == first
     manifest = json.loads((tmp_path / "a" / "manifest.json").read_text())
     assert {"git_sha", "seed", "config_sha256", "contract_sha256", "f2_sha256", "env_sha256"} <= set(manifest)
+    # The hashed inputs are kept beside the hashes, so the run can be repeated from its folder.
+    for name, key in (("config.json", "config_sha256"), ("environment.txt", "env_sha256")):
+        assert hashlib.sha256((tmp_path / "a" / name).read_bytes()).hexdigest() == manifest[key]
+    assert b"numpy" in (tmp_path / "a" / "environment.txt").read_bytes()
+    assert (tmp_path / "a" / "steps.csv").read_text().startswith("user,at,old_level,new_level")
+
+
+def test_a_failed_environment_listing_stops_the_run(monkeypatch):
+    monkeypatch.setattr(sys, "executable", str(ROOT / "no-such-python"))
+    with pytest.raises((OSError, subprocess.CalledProcessError)):
+        pip_freeze()
 
 
 def test_analysis_reports_every_signal_per_preset():
@@ -142,6 +223,34 @@ def test_analysis_reports_every_signal_per_preset():
     assert set(summary) == {"stationary", "learning", "plateau", "leap"}
     assert summary["stationary"]["true_ability"]["mean"] == pytest.approx(0.0, abs=1e-9)
     assert {"accuracy", "served_level", "probe_accuracy"} <= set(summary["learning"])
+
+
+def planted(users, level_slope, spread=0.0):
+    """Rows whose served level moves `level_slope` per 100 trials, plus or minus `spread` by user."""
+    return [
+        {"user": f"u{u}", "preset": "p", "t": t, "probe": 0, "correct": t % 2, "true_ability": 0.0,
+         "served_level": (level_slope + spread * (-1) ** u) * t / 100}
+        for u in range(users) for t in range(160)
+    ]
+
+
+@pytest.mark.parametrize("users,level_slope,spread,verdict", [
+    (20, 0.0, 0.01, "flat"), (20, 0.2, 0.01, "changing"), (20, -0.2, 0.01, "changing"),
+    (20, 0.05, 0.03, "inconclusive"), (19, 0.0, 0.01, "inconclusive"), (19, 0.2, 0.01, "inconclusive"),
+])
+def test_verdicts_on_planted_slopes(users, level_slope, spread, verdict):
+    got = summarize(planted(users, level_slope, spread))["p"]["served_level"]
+    assert got["verdict"] == verdict
+    if users % 2 == 0:
+        assert got["mean"] == pytest.approx(level_slope, abs=1e-9)
+
+
+def test_analysis_does_not_depend_on_row_order_or_other_presets():
+    rows = run(Config(users_per_preset=3, trials=100, presets=PRESETS[:2]), seed=4)
+    users = sorted({r["user"] for r in rows}, reverse=True)
+    assert summarize([r for u in users for r in rows if r["user"] == u]) == summarize(rows)
+    one = [r for r in rows if r["preset"] == "learning"]
+    assert summarize(one)["learning"] == summarize(rows)["learning"]
 
 
 def test_probes_do_not_change_the_served_trajectory():

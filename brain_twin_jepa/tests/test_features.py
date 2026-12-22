@@ -143,6 +143,19 @@ def test_llm_variant_events_are_never_scored():
     assert task_scores(llm) == {}
 
 
+def test_llm_variant_events_change_nothing_in_a_mixed_session():
+    # Errors, recoveries and very fast taps on LLM variants: none may reach ErrorRecovery or the anomaly check.
+    def matrix(task, i, ok, rt):
+        return {"session_id": "s", "task_id": task, "trial_index": i, "dimension": "pattern_induction",
+                "error_flag": not ok, "response_time_ms": rt, "input_count": 1, "trial_meta": {}}
+
+    procedural = [matrix("matrix-7-abcdef0123", i, i % 4 != 0, 700) for i in range(20)]
+    llm = [matrix("matrix-llm-0123456789abcdef", i, False, 90) for i in range(20)]
+    alone = session_features(procedural)
+    assert alone["inputs"]["ErrorRecovery"]["trials"] > 0
+    assert session_features(procedural + llm) == session_features(llm + procedural) == alone
+
+
 def test_r16_offrule_press_on_a_target_is_a_miss_not_a_false_alarm():
     # Trial 1 is a target whose rule event is wrong because the off-rule key was pressed.
     events = [

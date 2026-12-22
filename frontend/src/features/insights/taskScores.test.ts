@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Dimension, TelemetryEvent, TrialMeta } from '../assessment/telemetry/types'
 import { pillarScores } from './pillars'
+import { saveRun, useSessionStore } from './sessionStore'
 import { dPrime, ezDiffusionBoundary, isLowEffort, ldi, probit, schemaOf, taskScores } from './taskScores'
 
 let seq = 0
@@ -39,6 +40,25 @@ describe('schemaOf (from the trial_meta signature)', () => {
     [{ item_id: 'x:0' }, 'processing_speed', null],
   ])('%j on %s -> %s', (meta, dim, schema) => {
     expect(schemaOf(ev(meta, { dim }))).toBe(schema)
+  })
+})
+
+describe('AI-written variants', () => {
+  // Errors and very fast taps on a variant: none may reach a score, ErrorRecovery or the low-effort check.
+  const matrix = (task: string, k: number, ok: boolean, rt: number) =>
+    ev({ item_id: `${task}:${k}` }, { dim: 'pattern_induction', task, trial: k, ok, rt })
+  const own = repeat(20, (k) => matrix('matrix-7-abcdef0123', k, k % 4 !== 0, 700))
+  const llm = repeat(20, (k) => matrix('matrix-llm-0123456789abcdef', k, false, 90))
+
+  it('change nothing in a mixed run, and are no session alone', () => {
+    expect(taskScores(own).ErrorRecovery).toBeDefined()
+    expect(taskScores([...own, ...llm])).toEqual(taskScores(own))
+    expect(saveRun(llm)).toBe(false)
+    expect(saveRun([...llm, ...own])).toBe(true)
+    expect(useSessionStore.getState().sessions).toHaveLength(1)
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({ inputs: taskScores(own) })
+    expect(useSessionStore.getState().sessions[0]!.low_effort).toBeUndefined()
+    useSessionStore.getState().clearSessions()
   })
 })
 

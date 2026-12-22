@@ -35,7 +35,7 @@ describe('Keyboard Masher Emotional Awareness', () => {
     // A. "Distracted"
     const respDistracted = scriptedBrain.respond('mashing', 'distracted', masherCtx)
     expect(respDistracted?.id).toBe('mashing-distracted')
-    expect(respDistracted?.text).toContain('protected your score')
+    expect(respDistracted?.text).toContain('may not show what you can do')
 
     // B. "Felt rushed"
     const respRushed = scriptedBrain.respond('mashing', 'rushed', masherCtx)

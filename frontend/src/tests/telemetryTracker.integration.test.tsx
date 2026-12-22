@@ -13,6 +13,9 @@ import { useAppStore } from '../state/useAppStore'
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  localStorage.removeItem('aura_uid')
   useAppStore.getState().setSimulateOffline(false)
 })
 
@@ -157,7 +160,20 @@ describe('UI telemetry goes through the Tracker', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Deleted from this device.'))
   })
 
-  it('the privacy purge forgets the anonymous id, so later telemetry is not linked to it', () => {
+  it('a demo purge keeps the id for later server deletion and explains the local-only result', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'true')
+    vi.stubGlobal('fetch', vi.fn())
+    localStorage.setItem('aura_uid', 'possibly-synced')
+    renderPrivacy()
+    deleteMyData()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(localStorage.getItem('aura_uid')).toBe('possibly-synced')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/server data.*unchanged/i))
+  })
+
+  it('the privacy purge forgets the anonymous id, so later telemetry is not linked to it', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ deleted_events: 0, deleted_chat_turns: 0, deleted_files: 0 })))
     vi.spyOn(tracker, 'clear').mockReturnValue(0)
     localStorage.setItem('aura_uid', 'old-anonymous-id')
     render(
@@ -166,7 +182,7 @@ describe('UI telemetry goes through the Tracker', () => {
       </MemoryRouter>,
     )
     deleteMyData()
-    expect(localStorage.getItem('aura_uid')).toBeNull()
+    await waitFor(() => expect(localStorage.getItem('aura_uid')).toBeNull())
   })
 
   it('the privacy purge clears the local sessions and goals', () => {

@@ -294,7 +294,7 @@ def test_llm_trials_never_move_the_staircase(make, tmp_path):
     source = telemetry(tmp_path, llm_events("matrix", [True] * 10))
     d = make(trials=source)
     d.next_task("u1", schema_type="matrix")
-    start = d._users["u1"].schemas["matrix"]["theta"]
+    start = cd.START_THETA["matrix"]
     d.next_task("u1", schema_type="matrix")  # ten LLM errors: no step
     assert d._users["u1"].schemas["matrix"]["theta"] == start
     telemetry(tmp_path, events("matrix", [True] * 9, session="s2", received_at=later), llm_events("matrix", [True] * 20, "llm2"))
@@ -302,7 +302,8 @@ def test_llm_trials_never_move_the_staircase(make, tmp_path):
     assert d._users["u1"].schemas["matrix"]["theta"] == start
     telemetry(tmp_path, events("matrix", [True], session="s3", received_at=later))
     d.next_task("u1", schema_type="matrix")  # the tenth procedural error: exactly one step down
-    assert d._users["u1"].schemas["matrix"]["theta"] < start
+    one_step = cd.rule_step(d.difficulty_rule, start, accuracy=0.0)
+    assert d._users["u1"].schemas["matrix"]["theta"] == pytest.approx(one_step) and one_step < start
     assert cd.trials_by_schema(llm_events("matrix", [True] * 5)) == {}
 
 
@@ -968,8 +969,10 @@ def test_forget_and_export_with_a_directory_touch_only_that_directory(make, tmp_
     other.mkdir()
     assert d.export("u1", other) is None and d.forget("u1", other) == 0
     (other / "u1.json").write_text('{"v": 1}')
-    assert d.export("u1", other) == {"v": 1}
-    assert d.forget("u1", other) == 1 and not (other / "u1.json").exists()
+    (other / "u1.json.tmp").write_text("{")
+    assert d.export("u1", other) == {"v": 1, "unfinished_write": "{"} and (other / "u1.json.tmp").exists()
+    (other / "u1.json.tmp").write_text("{}")  # a write cut short holds the same data
+    assert d.forget("u1", other) == 1 and not list(other.glob("u1.*"))
     assert own.read_bytes() == before and "u1" in d._users
 
 
@@ -1419,9 +1422,15 @@ def test_p99_under_10_ms_with_users_in_step(make):
 
 
 def test_the_llm_id_format_is_excluded_by_both_scoring_paths():
-    # The two filters are linked by a comment only; this ties them to the id the worker really writes.
-    from brain_twin_jepa.features import LLM_MARK
+    # Tied to the id the worker really writes, not to a copy of its format.
+    from brain_twin_jepa.features import task_scores
     from dynamic_cache.llm_worker import variant_id
 
     task_id, _ = variant_id("matrix", {"cells": [], "options": [], "answer": 0})
-    assert not cd.scored(task_id) and LLM_MARK in task_id
+    assert not cd.scored(task_id)
+    rows = [
+        {"task_id": task_id, "trial_index": i, "dimension": "pattern_induction", "error_flag": i % 2 == 0, "response_time_ms": 700, "trial_meta": {}}
+        for i in range(10)
+    ]
+    assert task_scores(rows) == {}
+    assert set(task_scores([{**r, "task_id": "matrix-7-abcdef0123"} for r in rows])) == {"FluidMatrices", "ErrorRecovery"}

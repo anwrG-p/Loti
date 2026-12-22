@@ -131,7 +131,7 @@ async function expectBlurredResults(page: Page, info: TestInfo, theme: string) {
 test.describe('Flow: Welcome → Baseline → Results', () => {
   test.setTimeout(180_000)
 
-  test('light: nothing is sent before consent; "Save my answers to improve my training" sends the held events with this user_id', async ({ page }, info) => {
+  test('light: mock trials stay on this device even after consent', async ({ page }, info) => {
     const posts = await recordPosts(page)
     await page.goto('/?fast=1', { waitUntil: 'networkidle' })
     await shot(page, info, '07-welcome-light')
@@ -144,11 +144,6 @@ test.describe('Flow: Welcome → Baseline → Results', () => {
     await sheet.getByRole('switch', { name: 'Save my answers to improve my training' }).click()
     expect(posts, 'a switch alone decides nothing').toHaveLength(0)
     await sheet.getByRole('button', { name: 'Continue' }).click()
-    await expect.poll(() => posts.length).toBeGreaterThan(0)
-    const uid = await page.evaluate(() => localStorage.getItem('aura_uid'))
-    const events = posts.flat()
-    expect(events.length).toBeGreaterThan(0)
-    expect(new Set(events.map((e) => e.user_id))).toEqual(new Set([uid]))
 
     await expect(page.locator('figure[data-blurred="false"]')).toBeVisible()
     await expect(page.getByRole('heading', { level: 1, name: 'Your results' })).toBeVisible()
@@ -157,6 +152,8 @@ test.describe('Flow: Welcome → Baseline → Results', () => {
 
     await page.getByRole('button', { name: 'Go to my space' }).click()
     await expect(page).toHaveURL(/\/dashboard$/)
+    expect(posts, 'no mock telemetry after consent').toHaveLength(0)
+    expect(await page.evaluate(() => localStorage.getItem('synapsetwin_telemetry_queue_v2'))).toBeNull()
   })
 
   test('dark: Continue with both switches off sends nothing and still shows the results', async ({ page }, info) => {

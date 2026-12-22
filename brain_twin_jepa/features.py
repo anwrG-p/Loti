@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from assessment_engine.anomaly_detector import detect_button_masher
+from dynamic_cache.cache_dispatcher import scored
 
 Event = dict[str, Any]
 
@@ -64,9 +65,6 @@ def _meta(e: Event) -> dict[str, Any]:
 def _is_number(v: Any) -> bool:
     """JS `typeof v === 'number'`: bool is an int in Python but not a number in JS."""
     return isinstance(v, (int, float)) and not isinstance(v, bool)
-
-
-LLM_MARK = "-llm-"  # dynamic_cache.cache_dispatcher.scored(): LLM variant ids are `{schema}-llm-{hash}`
 
 
 def schema_of(e: Event) -> str | None:
@@ -436,6 +434,8 @@ def ez_diffusion_boundary(trials: Sequence[Event], s: float = 0.1) -> float | No
 
 def task_scores(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
     """One session's events -> the doc's 0-100 inputs (only the inputs that have data)."""
+    # Before anything reads them: unscored tasks must not reach the anomaly check or ErrorRecovery either.
+    events = [e for e in events if scored(str(e.get("task_id", "")))]
     # Button masher anomaly detection (Layer A)
     masher_res = detect_button_masher(events)
     session_mashed = masher_res.is_anomaly or any(
@@ -447,7 +447,7 @@ def task_scores(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
     by: dict[str, list[Event]] = {}
     for e in events:
         s = schema_of(e)
-        if s and LLM_MARK not in str(e.get("task_id", "")):  # LLM variants are stored, never scored
+        if s:
             by.setdefault(s, []).append(e)
 
     def get(s: str) -> list[Event]:

@@ -264,7 +264,7 @@ def test_scenario_4_pushback_collaboration_score_and_uncertainty():
     # Coach reply must validate context and not defend the profile
     assert resp.reply_text == OFFLINE_PUSHBACK_REPLY
     assert "External distractions definitely impact your focus." in resp.reply_text
-    assert "increased the uncertainty" in resp.reply_text
+    assert "uncertainty" not in resp.reply_text  # nothing updates it, so the coach must not say so
     assert "verifying your real context" in resp.reply_text
 
 

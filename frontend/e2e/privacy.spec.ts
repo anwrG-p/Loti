@@ -88,7 +88,7 @@ test.describe('Page 13: Privacy (/privacy)', () => {
     const data = JSON.parse(await readFile(file, 'utf8'))
     expect(Object.keys(data.localStorage).sort()).toEqual([
       'aura_uid',
-      'synapsetwin_consent_coach_v1',
+      'synapsetwin_consent_coach_v2',
       'synapsetwin_consent_v1',
       'synapsetwin_goals_v1',
       'synapsetwin_prefs_v1',
@@ -96,11 +96,31 @@ test.describe('Page 13: Privacy (/privacy)', () => {
       'synapsetwin_telemetry_queue_v2',
     ])
     expect(data.localStorage.synapsetwin_consent_v1).toBe('denied')
-    expect(data.localStorage.synapsetwin_consent_coach_v1).toBe('denied')
+    expect(data.localStorage.synapsetwin_consent_coach_v2).toBe('denied')
     // Loti's talk comes from its store (INT-1), not a raw sessionStorage key.
     expect(data.lotiTalk).toEqual({ turns: [], current: null })
     expect(data.app).toHaveProperty('userProfile')
     expect(data.app).toHaveProperty('theme')
+  })
+
+  test('Delete my data in one tab empties a second open tab, which keeps what is created afterwards', async ({ page, context }) => {
+    const other = await context.newPage()
+    await other.goto('/coach', { waitUntil: 'networkidle' })
+    await other.evaluate(() => {
+      sessionStorage.setItem('left-over', 'private')
+      ;(window as unknown as { old: boolean }).old = true
+    })
+    await page.goto('/privacy', { waitUntil: 'networkidle' })
+    await page.evaluate(() => void ((window as unknown as { kept: boolean }).kept = true))
+    await page.getByRole('button', { name: 'Delete my data' }).click()
+    expect(await other.evaluate(() => 'old' in window)).toBe(true)
+    await page.getByRole('dialog').getByRole('button', { name: /delete/i }).click()
+    await expect(page.getByRole('status')).toContainText('Deleted from this device')
+    await page.evaluate(() => localStorage.setItem('synapsetwin_goals_v1', 'new'))
+    await expect.poll(() => other.evaluate(() => 'old' in window).catch(() => true)).toBe(false) // it reloaded
+    expect(await other.evaluate(() => sessionStorage.getItem('left-over'))).toBeNull()
+    expect(await page.evaluate(() => localStorage.getItem('synapsetwin_goals_v1'))).toBe('new')
+    expect(await page.evaluate(() => 'kept' in window)).toBe(true) // the tab that deleted does not reload
   })
 
   test('Delete my data asks first, then deletes; keeps the theme; axe on the dialog in both themes', async ({ page }) => {

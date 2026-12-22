@@ -1,3 +1,4 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,6 +40,7 @@ function seedLotiTalk() {
 
 beforeEach(() => {
   localStorage.clear()
+  markPurged() // the purge mark went with it: start the next test under a new one
   sessionStorage.clear()
   useSessionStore.getState().clearSessions()
   useGoalsStore.getState().clearGoals()

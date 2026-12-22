@@ -5,7 +5,10 @@ import { COACH_CONSENT_KEY, CONSENT_KEY, QUEUE_KEY, tracker } from '../assessmen
 import { forgetUserId, getUserId, UID_KEY, usingMocks } from '../assessment/tasks/taskSource'
 import { GOALS_KEY, useGoalsStore } from '../insights/goals'
 import { SESSIONS_KEY, useSessionStore } from '../insights/sessionStore'
+import { coachSettled } from '../loti/coachAdapter'
 import { useLotiSession, type LotiTalk } from '../loti/lotiSession'
+import { clearRecentAnomaly } from '../loti/lotiContext'
+import { followPurge, isStale, markPurged } from './crossTabPurge'
 
 /* Everything this device holds about the user, for "Export my data" and "Delete my data":
    sessions, goals, the two consent choices (saving answers, AI replies from Loti; each 'granted' |
@@ -13,7 +16,8 @@ import { useLotiSession, type LotiTalk } from '../loti/lotiSession'
    device prefs (mood guess on/off, opt-in; the mood notice seen; colour-blind friendly inks) and
    Loti's talk.
    Momo's mood itself is never stored, so there is none to export.
-   Excluded: the judge tool's sign-offs (cistac_ux_review_signoffs, HumanReviewGate), which hold
+   Excluded: the purge mark (crossTabPurge.ts), a random value that says nothing about the user, and
+   the judge tool's sign-offs (cistac_ux_review_signoffs, HumanReviewGate), which hold
    reviewers' notes about the UI, not anything about the user. */
 export const LOCAL_KEYS = [SESSIONS_KEY, GOALS_KEY, CONSENT_KEY, COACH_CONSENT_KEY, QUEUE_KEY, UID_KEY, PREFS_KEY] as const
 
@@ -105,29 +109,51 @@ export async function downloadServerData(userId = getUserId()): Promise<boolean>
    then purges local queued answers, both consent choices, the anonymous id, sessions, goals,
    Loti's talk, the mood prefs with any mood correction, and the profile (sign-out).
    Returns false, and removes nothing, when the server delete fails: the anonymous id is the only
-   handle on the server copy, so forgetting it would leave that copy undeletable. */
-export async function deleteMyData(): Promise<boolean> {
-  const userId = getUserId()
+   handle on the server copy, so forgetting it would leave that copy undeletable.
+   stillHere: whether the page that asked is still open. If not, an exercise may have started under the
+   old id while the server answered, so this tab reloads as the others do. */
+export async function deleteMyData(stillHere = () => true): Promise<boolean> {
+  if (isStale()) return false // about to reload
+  // In a demo an existing id might be the only handle on a previous real session.
   if (!usingMocks()) {
+    const userId = getUserId()
     try {
-      const res = await fetch(`/v1/user/telemetry?user_id=${encodeURIComponent(userId)}`, { method: 'DELETE' })
-      if (!res.ok) return false
+      await tracker.pauseForDelete()
     } catch {
       return false
     }
+    try {
+      await coachSettled()
+      const res = await fetch(`/v1/user/telemetry?user_id=${encodeURIComponent(userId)}`, { method: 'DELETE' })
+      if (!res.ok) return false
+      const body = await res.json()
+      if (!['deleted_events', 'deleted_chat_turns', 'deleted_files'].every(
+        (key) => Number.isSafeInteger(body?.[key]) && body[key] >= 0,
+      )) return false
+      if (isStale()) return true // another tab finished the same delete: what is stored now is newer
+      markPurged()
+      forgetUserId()
+    } catch {
+      return false
+    } finally {
+      tracker.resumeAfterDelete()
+    }
   }
+  if (usingMocks()) markPurged()
   const { theme, reducedMotion, resetDemoState, setTheme, setReducedMotion } = useAppStore.getState()
   resetDemoState()
   setTheme(theme)
   setReducedMotion(reducedMotion)
   tracker.clear()
   tracker.resetConsent()
-  forgetUserId()
+  clearRecentAnomaly()
   useSessionStore.getState().clearSessions()
   useGoalsStore.getState().clearGoals()
   useDevicePrefs.getState().clearMoodPrefs()
   useEmilyStore.getState().reset()
   // The store, not just its key: a mounted Loti bubble would otherwise save the old turns back.
   useLotiSession.getState().clear()
+  markPurged(stillHere())
+  followPurge()
   return true
 }

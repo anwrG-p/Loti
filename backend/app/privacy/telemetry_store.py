@@ -13,6 +13,7 @@ User ids are case-insensitive: `user_key()` lowercases them, and every function 
 through it, so u1 and U1 share `u1.jsonl` on every filesystem.
 """
 
+import base64
 import json
 import logging
 import os
@@ -233,7 +234,7 @@ def delete_user(
 
 def _read_owned(path: Path, room: int, limit: int) -> bytes | None:
     """The file's bytes, or None. ExportTooLarge if it is over `room`, what is left of `limit`."""
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return None
     with telemetry_lock(path.parent):
         try:
@@ -245,15 +246,24 @@ def _read_owned(path: Path, room: int, limit: int) -> bytes | None:
 
 
 def _read_all_owned(directory: Path, key: str, room: int, limit: int) -> bytes | None:
-    """Every `.jsonl` file `key` owns in `directory` (the same match as delete), joined, or None."""
+    """Keep JSONL rows intact and wrap each other owned file in one NDJSON record."""
     parts = []
     for path in _owned(directory, key):
-        if path.suffix.lower() != ".jsonl":
-            continue
         data = _read_owned(path, room, limit)
-        if data is not None:
-            room -= len(data)
-            parts.append(data if data.endswith(b"\n") or not data else data + b"\n")
+        if data is None:
+            continue
+        if path.suffix.lower() != ".jsonl":
+            record = {"record": "file", "user_id": key, "name": path.name}
+            try:
+                data = json.dumps({**record, "data": json.loads(data)}, allow_nan=False).encode()
+            except (ValueError, RecursionError):
+                data = json.dumps({**record, "base64": base64.b64encode(data).decode("ascii")}).encode()
+        if data and not data.endswith(b"\n"):
+            data += b"\n"
+        room -= len(data)
+        if room < 0:
+            raise ExportTooLarge(f"the export is over the {limit}-byte limit")
+        parts.append(data)
     return b"".join(parts) if parts else None
 
 
@@ -265,8 +275,8 @@ def export_user(
 ) -> bytes | None:
     """Everything stored for the user as JSONL, or None if nothing is stored.
 
-    The raw telemetry events as stored, then the coach chat history (rows with
-    `"record": "coach_turn"`), then one line per registered store that keeps something for
+    Telemetry and coach rows as stored, with state files as `"record": "file"` rows
+    (JSON data or base64 bytes), then one line per registered store that keeps something for
     them (`{"record": name, "user_id": key, "data": ...}`). Each file is read whole under its
     lock, so the caller can send the result without holding a lock. Raises ExportTooLarge when
     everything together is over `max_bytes` (default EXPORT_MAX_BYTES), LockTimeout if busy,

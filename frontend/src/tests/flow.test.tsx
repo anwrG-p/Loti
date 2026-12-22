@@ -65,6 +65,7 @@ vi.mock('../features/assessment/ExerciseHost', () => ({
 let fetchFn: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
+  vi.stubEnv('VITE_USE_MOCKS', 'false') // ExerciseHost is stubbed, the queue and consent flow are real.
   useAppStore.getState().resetDemoState()
   useSessionStore.getState().clearSessions()
   tracker.resetConsent()

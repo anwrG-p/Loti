@@ -1,7 +1,8 @@
 """python -m sim.run --config sim/configs/smoke.json --seed 1 --out results/smoke/1
 
-Writes trials.csv (one row per served or probe trial) and manifest.json (what ran: git revision,
-seed, config, contract and environment hashes), so every result can be traced and rerun.
+Writes trials.csv (one row per served or probe trial), steps.csv (every move of the served level),
+manifest.json (what ran: git revision, seed, config, contract and environment hashes) and the hashed
+config.json and environment.txt themselves, so every result can be traced and rerun.
 """
 
 from __future__ import annotations
@@ -31,8 +32,11 @@ def git(*args: str) -> str:
         return "unknown"
 
 
-def manifest(config_bytes: bytes, seed: int) -> dict:
-    freeze = subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True).stdout
+def pip_freeze() -> bytes:
+    return subprocess.run([sys.executable, "-m", "pip", "freeze"], capture_output=True, check=True).stdout
+
+
+def manifest(config_bytes: bytes, seed: int, freeze: bytes) -> dict:
     return {
         "git_sha": git("rev-parse", "HEAD"),
         "git_dirty": bool(git("status", "--porcelain")),  # untracked counts: new code is code
@@ -45,9 +49,9 @@ def manifest(config_bytes: bytes, seed: int) -> dict:
     }
 
 
-def write_csv(rows: list[dict], path: Path) -> None:
+def write_csv(rows: list[dict], path: Path, fieldnames: list[str]) -> None:
     with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
+        w = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
 
@@ -58,11 +62,20 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
+    if args.out.exists() and any(args.out.iterdir()):
+        ap.error(f"{args.out} is not empty: a new run beside an old summary.json would be misread")
     raw = args.config.read_bytes()
-    rows = run(Config.from_json(json.loads(raw)), args.seed)
+    cfg = Config.from_json(json.loads(raw))
+    freeze = pip_freeze()
+    ran = manifest(raw, args.seed, freeze)  # before the run: the code as it starts, and no wasted run if this fails
+    steps: list[dict] = []
+    rows = run(cfg, args.seed, steps=steps)
     args.out.mkdir(parents=True, exist_ok=True)
-    write_csv(rows, args.out / "trials.csv")
-    (args.out / "manifest.json").write_text(json.dumps(manifest(raw, args.seed), indent=2) + "\n", encoding="utf-8")
+    write_csv(rows, args.out / "trials.csv", list(rows[0]))
+    write_csv(steps, args.out / "steps.csv", ["user", "at", "old_level", "new_level"])
+    (args.out / "config.json").write_bytes(raw)
+    (args.out / "environment.txt").write_bytes(freeze)
+    (args.out / "manifest.json").write_text(json.dumps(ran, indent=2) + "\n", encoding="utf-8")
     print(f"{len(rows)} rows -> {args.out}")
 
 

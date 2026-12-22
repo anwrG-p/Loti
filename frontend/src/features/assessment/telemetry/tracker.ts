@@ -1,3 +1,4 @@
+import { isStale } from '../../privacy/crossTabPurge'
 import { hesitationJitter, nextErrorBurst } from './metrics'
 import { eventProblem, type Dimension, type TelemetryEvent, type TrialMeta } from './types'
 
@@ -118,7 +119,10 @@ const OLD_STORAGE_KEY = 'synapsetwin_telemetry_queue'
 // Holds 'granted' or 'denied'; absent (or anything else) means pending.
 const CONSENT_KEY = 'synapsetwin_consent_v1'
 // Purpose 2 (the coach LLM): 'granted' or 'denied'; absent means not chosen.
-const COACH_CONSENT_KEY = 'synapsetwin_consent_coach_v1'
+const OLD_COACH_CONSENT_KEY = 'synapsetwin_consent_coach_v1'
+const COACH_CONSENT_KEY = 'synapsetwin_consent_coach_v2'
+// Same switch as taskSource. Importing it here would cycle through Stroop and useTimedTrials.
+const usingMocks = () => import.meta.env.VITE_USE_MOCKS !== 'false'
 // The privacy page's export and delete read these (features/privacy/myData.ts).
 export { STORAGE_KEY as QUEUE_KEY, CONSENT_KEY, COACH_CONSENT_KEY }
 const asConsent = (v: string | null | undefined): Consent =>
@@ -166,7 +170,8 @@ export class Tracker {
   private beacon?: (url: string, data: Blob) => boolean
   private storage: StorageLike | null
   private buffer: TelemetryEvent[] = []
-  private inFlight = false
+  private inFlight?: Promise<void>
+  private deleting = false
   private isOnline = typeof navigator === 'undefined' ? true : navigator.onLine
   private droppedCount = 0
   private consent: Consent = 'pending'
@@ -199,6 +204,7 @@ export class Tracker {
   // mid-exercise stops sending and stops rewriting the queue the other tab just cleared.
   // key null means that tab cleared all of storage.
   private onStorage = (e: StorageEvent) => {
+    if (isStale()) return // a purge: this tab reloads, and what is stored now is not its to clear
     // While pending, the queue only disappears elsewhere through a purge (clear()); without this,
     // this tab would write its held, purged events back and send them after a later accept.
     // ponytail: while granted, tabs still share one queue key last-writer-wins, as before.
@@ -240,6 +246,14 @@ export class Tracker {
     this.store((s) => s.removeItem(OLD_STORAGE_KEY))
     this.consent = asConsent(this.store((s) => s.getItem(CONSENT_KEY)))
     this.coachConsent = asConsent(this.store((s) => s.getItem(COACH_CONSENT_KEY)))
+    this.store((s) => {
+      // v1 could grant automatically on send. Only an explicit refusal survives migration.
+      if (this.coachConsent === 'pending' && s.getItem(OLD_COACH_CONSENT_KEY) === 'denied') {
+        this.coachConsent = 'denied'
+        s.setItem(COACH_CONSENT_KEY, 'denied')
+      }
+      s.removeItem(OLD_COACH_CONSENT_KEY)
+    })
     // Read before restoring: a restored full batch flushes at once, and only if granted.
     if (this.consent === 'denied') this.store((s) => s.removeItem(STORAGE_KEY))
     else this.add(this.restore())
@@ -261,7 +275,7 @@ export class Tracker {
     if (this.consent === 'denied') {
       this.droppedCount++
       this.notify()
-    } else this.add([valid])
+    } else if (!usingMocks() && !isStale()) this.add([valid]) // demo trials must never enter a later real upload
     for (const l of this.eventListeners) safely(() => l(valid))
   }
 
@@ -291,11 +305,39 @@ export class Tracker {
     if (this.buffer.length >= this.batchSize && this.failures === 0) void this.flush()
   }
 
+  private canSend(): boolean {
+    return !usingMocks() && !this.deleting && this.consent === 'granted' && !isStale()
+  }
+
+  isDeleting(): boolean {
+    return this.deleting
+  }
+
+  async pauseForDelete(): Promise<void> {
+    if (this.deleting) throw new Error('Deletion already in progress')
+    this.deleting = true
+    await this.inFlight
+  }
+
+  resumeAfterDelete(): void {
+    this.deleting = false
+    this.schedule()
+  }
+
   async flush(): Promise<void> {
-    if (this.consent !== 'granted') return // held; grantConsent() flushes
+    if (!this.canSend()) return
     if (this.inFlight) return // the running flush reschedules when it settles
     if (!this.buffer.length) return this.schedule()
-    this.inFlight = true
+    this.inFlight = this.sendBatch()
+    try {
+      await this.inFlight
+    } finally {
+      this.inFlight = undefined
+      this.schedule()
+    }
+  }
+
+  private async sendBatch(): Promise<void> {
     // Events stay in the buffer until acknowledged, so failures retry and overflow still drops the oldest.
     const batch = this.buffer.slice(0, MAX_PER_REQUEST)
     const clears = this.clears
@@ -327,9 +369,7 @@ export class Tracker {
     } catch {
       // offline: keep events for the next flush
     } finally {
-      this.inFlight = false
       this.failures = settled ? 0 : this.failures + 1
-      this.schedule()
     }
   }
 
@@ -337,7 +377,7 @@ export class Tracker {
   // (2 s, 4 s, 8 s … capped at 60 s, each shortened by up to 20%) so a down API is not hammered.
   private schedule(): void {
     clearTimeout(this.timer)
-    if (this.destroyed || this.consent !== 'granted') return
+    if (this.destroyed || !this.canSend()) return
     const delay =
       this.failures === 0
         ? this.flushMs
@@ -346,7 +386,7 @@ export class Tracker {
   }
 
   flushBeacon(): void {
-    if (this.consent !== 'granted') return
+    if (!this.canSend()) return
     // sendBeacon returns true once queued, not delivered, and browsers do not check connectivity:
     // offline it would drop the buffer and its storage copy. Keep them for the next online flush.
     if (!this.isOnline) return
@@ -417,6 +457,7 @@ export class Tracker {
   // privacy purge.
   resetConsent(): void {
     this.coachConsent = 'pending'
+    this.store((s) => s.removeItem(OLD_COACH_CONSENT_KEY))
     this.store((s) => s.removeItem(COACH_CONSENT_KEY))
     this.setConsent('pending')
   }
@@ -485,15 +526,19 @@ export class Tracker {
     if (!raw) return []
     try {
       const parsed: unknown = JSON.parse(raw)
-      return Array.isArray(parsed) ? this.validOnly(parsed) : []
+      // Demo trials queued before demo mode stopped queueing must not go out with real ones.
+      const kept = Array.isArray(parsed) ? this.validOnly(parsed).filter((e) => !e.task_id.startsWith('mock-')) : []
+      if (!kept.length) this.store((s) => s.removeItem(STORAGE_KEY))
+      return kept
     } catch {
       return []
     }
   }
 
-  // Storage can be missing, full or blocked; telemetry must never crash the page over it.
+  // Storage can be missing, full or blocked; telemetry must never crash the page over it. A stale tab
+  // (purged elsewhere) leaves it alone, or a late acknowledgement would write the old queue back.
   private store<T>(fn: (s: StorageLike) => T): T | undefined {
-    if (!this.storage) return undefined
+    if (!this.storage || isStale()) return undefined
     try {
       return fn(this.storage)
     } catch {

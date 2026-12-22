@@ -402,6 +402,27 @@ def default_registry_dir() -> Path:
     return Path(env) if env else Path(__file__).resolve().parents[1] / "data" / "processed" / "task_registry"
 
 
+def stored_doc(path: Path) -> dict | None:
+    """A per-user JSON file for the privacy export, or None. Text that is not a JSON object goes out raw, and
+    so does what a cut-short write left beside it (`.json.tmp`): it can be the only copy. Read only."""
+    doc = None
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict):
+            doc = {"unreadable": text}
+    except FileNotFoundError:
+        pass
+    try:
+        left = path.with_suffix(".json.tmp").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return doc
+    return {**(doc or {}), "unfinished_write": left}
+
+
 def purge_idle(directory: Path, days: int = RETENTION_DAYS, now: float | None = None) -> int:
     """Delete the registry files nobody touched for `days` (the file is rewritten on every change,
     so its mtime is the user's last activity). Returns how many were removed."""
@@ -1004,6 +1025,7 @@ class Dispatcher:
         """
         path = self._path(key, directory)
         if directory is not None:
+            path.with_suffix(".json.tmp").unlink(missing_ok=True)  # a write cut short
             for _ in range(5):
                 try:
                     path.unlink()
@@ -1047,21 +1069,16 @@ class Dispatcher:
         """The user's registry as stored, or None when nothing is kept for them. A file that is not
         valid JSON is exported as its raw text, so the rest of the export still goes out."""
         path = self._path(key, directory)
+        with self._io_lock:
+            doc = stored_doc(path)
         if directory is None:
             with self._held(key):
                 with self._lock:
                     st = self._users.get(key)
-                if st is not None:
-                    return st.to_json()
-        with self._io_lock:
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except FileNotFoundError:
-                return None
-        try:
-            return json.loads(text)
-        except ValueError:
-            return {"unreadable": text}
+                if st is not None:  # newer than the file
+                    left = (doc or {}).get("unfinished_write")
+                    return {**st.to_json(), **({"unfinished_write": left} if left is not None else {})}
+        return doc
 
     # --- difficulty --------------------------------------------------------------------------------
 

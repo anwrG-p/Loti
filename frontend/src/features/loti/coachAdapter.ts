@@ -1,3 +1,4 @@
+import { isStale } from '../privacy/crossTabPurge'
 import { tracker } from '../assessment/telemetry/tracker'
 import { getUserId } from '../assessment/tasks/taskSource'
 import { scriptedBrain } from './scriptedBrain'
@@ -71,8 +72,24 @@ export const keywordCrisisGate: CrisisGate = (text) => {
   return CRISIS_PATTERNS.some((p) => p.test(t)) ? { crisis: true, message: CRISIS_MESSAGE } : { crisis: false }
 }
 
+const outstanding = new Set<Promise<unknown>>()
+/** Settles once no coach turn is in flight. The privacy delete waits for it: the server stores the
+    exchange when it answers, so a delete that overtook it would be undone. */
+export const coachSettled = () => Promise.allSettled([...outstanding])
+
+/** Longer than the server's turn limit (6 s with the store, ai_coach/api.py), so a turn given up on
+    here has ended there too. */
+const TURN_TIMEOUT_MS = 15_000
+
 /** Real HTTP transport to POST /v1/coach/chat. */
-export async function httpCoachTransport(
+export function httpCoachTransport(...args: Parameters<typeof sendTurn>): Promise<LotiMessage | null> {
+  if (tracker.isDeleting() || isStale()) return Promise.resolve(null)
+  const turn = sendTurn(...args)
+  outstanding.add(turn)
+  return turn.finally(() => outstanding.delete(turn))
+}
+
+async function sendTurn(
   text: string,
   _ctx: CoachContext,
   transcript: ShownTurnContext[] = [],
@@ -81,6 +98,7 @@ export async function httpCoachTransport(
   try {
     const res = await fetchFn('/v1/coach/chat', {
       method: 'POST',
+      signal: AbortSignal.timeout(TURN_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         user_id: getUserId(),
@@ -114,6 +132,7 @@ export interface CoachBrain extends LotiBrain {
     text: string,
     ctx: LotiContext,
     transcript?: ShownTurnContext[],
+    onTransport?: () => void,
   ): Promise<LotiMessage | null> | LotiMessage | null
 }
 
@@ -137,10 +156,11 @@ export function createCoachBrain({
     enabled,
     opening: (ctx) => fallback.opening(ctx),
     respond: (nodeId, choiceId, ctx) => fallback.respond(nodeId, choiceId, ctx),
-    ask: (text, ctx, transcript) => {
+    ask: (text, ctx, transcript, onTransport) => {
       const gate = crisisGate(text)
       if (gate.crisis) return gate.message
       if (!enabled || !transport || !consented()) return null
+      onTransport?.()
       return transcript !== undefined
         ? transport(text, coachContext(ctx), transcript)
         : transport(text, coachContext(ctx))

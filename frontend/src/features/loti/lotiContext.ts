@@ -6,6 +6,7 @@ import type { EmilyEmotion } from '../../styles/emilyTokens'
 import { currentPillars, sessionsThisWeek, weakestPillar } from '../insights/dashboard'
 import { useGoalsStore, type Goals } from '../insights/goals'
 import { useSessionStore, type SessionRecord } from '../insights/sessionStore'
+import '../privacy/crossTabPurge' // drops an anomaly left from before a purge, before it is read here
 import type { LotiContext } from './types'
 
 export const RECENT_ANOMALY_KEY = 'synapsetwin_recent_anomaly'

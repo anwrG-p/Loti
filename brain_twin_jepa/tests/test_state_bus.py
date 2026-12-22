@@ -286,6 +286,27 @@ def reads(monkeypatch):
     return count
 
 
+def test_a_new_staircase_is_seeded_from_every_trial_so_far(model, reads):
+    append("play1", n=1)
+    state_bus.refresh_light("u1")
+    append("play1")
+    state_bus.refresh_light("u1")
+    assert reads["n"] == 1  # the light refresh keeps the scores of that first trial
+    assert state_bus.task_pillars("u1") == state_bus.load("u1").pillars
+    assert reads["n"] == 2  # the seed does not
+
+
+def test_export_carries_a_cut_short_write_and_removes_nothing(tmp_path):
+    (tmp_path / "u1.json.tmp").write_text('{"a"')  # the only copy
+    assert state_bus._export("u1", tmp_path) == {"unfinished_write": '{"a"'}
+    (tmp_path / "u1.json").write_text('{"a": 1}')
+    assert state_bus._export("u1", tmp_path) == {"a": 1, "unfinished_write": '{"a"'}
+    for text in ('["abc"]', '"abc"', "false", "null", "{"):
+        (tmp_path / "u1.json").write_text(text)
+        assert state_bus._export("u1", tmp_path) == {"unreadable": text, "unfinished_write": '{"a"'}
+    assert len(list(tmp_path.glob("u1.*"))) == 2
+
+
 def test_light_refresh_reads_only_the_tail_while_a_session_goes_on(model, reads):
     append("play1")
     state_bus.refresh_light("u1")

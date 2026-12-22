@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { Button } from '../components/ui/Button'
+import { usingMocks } from '../features/assessment/tasks/taskSource'
 import { tracker, type Consent } from '../features/assessment/telemetry/tracker'
 import { ConsentChoices, type ConsentChoice } from '../features/flow/ConsentChoices'
 import { COACH_ENABLED } from '../features/loti/coachAdapter'
@@ -32,6 +33,11 @@ export default function PrivacyPage() {
   const [choosing, setChoosing] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [deleted, setDeleted] = useState<'' | 'done' | 'failed'>('')
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => void (here.current = false)
+  }, [])
 
   const choose = (choice: ConsentChoice) => {
     tracker.choose(choice)
@@ -84,8 +90,10 @@ export default function PrivacyPage() {
           </button>
         </div>
         <p role="status" className="text-sm text-ink">
-          {deleted === 'done' ? 'Deleted from this device.' : ''}
-          {deleted === 'failed' ? 'Your data was not deleted. Please try again.' : ''}
+          {deleted === 'done' && (usingMocks()
+            ? 'Deleted from this device. Any server data is unchanged. We kept any existing ID so you can delete it outside demo mode.'
+            : 'Deleted from this device and the server.')}
+          {deleted === 'failed' && 'We couldn’t confirm deletion. Your local data is still here. Please try again.'}
         </p>
       </div>
 
@@ -94,7 +102,7 @@ export default function PrivacyPage() {
           onCancel={() => setConfirming(false)}
           onConfirm={async () => {
             setConfirming(false)
-            const ok = await deleteMyData()
+            const ok = await deleteMyData(() => here.current)
             if (ok) setChoosing(false)
             setDeleted(ok ? 'done' : 'failed')
           }}
@@ -157,6 +165,7 @@ function ConfirmDelete({ onCancel, onConfirm }: { onCancel: () => void; onConfir
           </h2>
           <p id={bodyId} className="text-base text-ink">
             Your results, goals and answers on this device go away. You can't undo this.
+            {usingMocks() && ' Demo mode keeps any existing ID and leaves server data unchanged.'}
           </p>
         </div>
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">

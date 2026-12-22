@@ -1,7 +1,9 @@
 import { create } from 'zustand'
 import type { TaskSchemaType } from '../../types'
+import { tracker } from '../assessment/telemetry/tracker'
 import { sanitizeTarget } from '../insights/goals'
 import { isPillarId } from '../insights/pillars'
+import '../privacy/crossTabPurge' // drops a talk left from before a purge, before it is loaded here
 import type { LotiAction, LotiChoice, LotiMessage } from './types'
 
 /* The talk with Loti for this browser session: what Loti said, what the user picked, and the open
@@ -15,7 +17,10 @@ const VERSION = 1
 export const MAX_TURNS = 200
 
 /** `n` is the turn's id: it only grows, so a trimmed history keeps every node's key (and text). */
-export type LotiTurn = { n: number; from: 'loti' | 'you'; text: string }
+// No marker (including all legacy history) means local only.
+export type LotiTurn = { n: number; from: 'loti' | 'you'; text: string; shareable?: true }
+type OpenMessage = LotiMessage & { shareable?: true }
+const hasConsent = () => tracker.getStatus().coachConsent === 'granted'
 
 /** The id the next turn gets. The open bubble on /coach uses it as its key, so it keeps its node. */
 export const nextTurnId = (turns: readonly LotiTurn[]): number => (turns.at(-1)?.n ?? -1) + 1
@@ -23,14 +28,15 @@ export const nextTurnId = (turns: readonly LotiTurn[]): number => (turns.at(-1)?
 export interface LotiTalk {
   turns: LotiTurn[]
   /** The question still waiting for a reply, shown with its chips; null when no talk is open. */
-  current: LotiMessage | null
+  current: OpenMessage | null
 }
 
 export interface LotiSessionState extends LotiTalk {
+  generation: number
   /** Opens a talk on `message`. */
   begin: (message: LotiMessage) => void
   /** The user picked `choice` on `message`; `next` is Loti's answer (null ends the talk). */
-  record: (message: LotiMessage, choice: LotiChoice, next: LotiMessage | null) => void
+  record: (message: LotiMessage, choice: LotiChoice, next: LotiMessage | null, shareable?: boolean) => void
   clear: () => void
 }
 
@@ -107,8 +113,8 @@ function cleanAction(x: unknown): LotiAction | undefined {
   }
 }
 
-function cleanMessage(x: unknown): LotiMessage | null {
-  const m = x as Partial<LotiMessage> | null
+function cleanMessage(x: unknown): OpenMessage | null {
+  const m = x as Partial<OpenMessage> | null
   if (!m || typeof m.id !== 'string' || typeof m.text !== 'string' || !Array.isArray(m.choices)) return null
   const choices: LotiChoice[] = []
   for (const c of m.choices as unknown[]) {
@@ -118,7 +124,8 @@ function cleanMessage(x: unknown): LotiMessage | null {
     // A choice whose action fails the check stays as a plain reply that ends the talk.
     choices.push(action ? { id: choice.id, label: choice.label, action } : { id: choice.id, label: choice.label })
   }
-  const message: LotiMessage = { id: m.id, text: m.text, choices }
+  const message: OpenMessage = { id: m.id, text: m.text, choices }
+  if (m.shareable === true) message.shareable = true
   if (m.pose === 'idle' || m.pose === 'talk' || m.pose === 'think' || m.pose === 'happy' || m.pose === 'wave') message.pose = m.pose
   return message
 }
@@ -131,7 +138,12 @@ export function loadLotiSession(): LotiTalk {
     const { version, turns, current } = raw as Record<string, unknown>
     if (version !== VERSION || !Array.isArray(turns)) return EMPTY
     // Ids are numbered afresh: stored ones are untrusted and could collide.
-    return { turns: turns.filter(isTurn).map((t, n) => ({ n, from: t.from, text: t.text })), current: cleanMessage(current) }
+    return {
+      turns: turns.filter(isTurn).map((t, n) => ({
+        n, from: t.from, text: t.text, ...(t.shareable === true && { shareable: true as const }),
+      })),
+      current: cleanMessage(current),
+    }
   } catch {
     return EMPTY
   }
@@ -153,22 +165,24 @@ export const useLotiSession = create<LotiSessionState>((set, get) => {
   }
   return {
     ...loadLotiSession(),
-    begin: (message) => commit({ turns: get().turns, current: message }),
-    record: (message, choice, next) => {
+    generation: 0,
+    begin: (message) => commit({ turns: get().turns, current: hasConsent() ? { ...message, shareable: true } : message }),
+    record: (message, choice, next, shareable = hasConsent()) => {
       const { turns, current } = get()
       let n = nextTurnId(turns)
       const added: LotiTurn[] = []
-      const add = (from: LotiTurn['from'], text: string) => added.push({ n: n++, from, text })
+      const add = (from: LotiTurn['from'], text: string, share: boolean) =>
+        added.push({ n: n++, from, text, ...(share && { shareable: true }) })
       // An open question answered elsewhere with another bubble was still read: keep it.
-      if (current && current.text !== message.text) add('loti', current.text)
-      add('loti', message.text)
-      add('you', choice.label)
+      if (current && current.text !== message.text) add('loti', current.text, !!current.shareable)
+      add('loti', message.text, message === current && !!current.shareable)
+      add('you', choice.label, shareable)
       const open = next && next.choices.length > 0
-      if (next && !open) add('loti', next.text)
-      commit({ turns: [...turns, ...added], current: open ? next : null })
+      if (next && !open) add('loti', next.text, shareable)
+      commit({ turns: [...turns, ...added], current: open ? { ...next, ...(shareable && { shareable: true }) } : null })
     },
     clear: () => {
-      set(EMPTY)
+      set({ ...EMPTY, generation: get().generation + 1 })
       try {
         sessionStorage.removeItem(LOTI_SESSION_KEY)
       } catch {

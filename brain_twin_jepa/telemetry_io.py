@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from app.privacy.telemetry_store import EXPORT_MAX_BYTES, telemetry_dir, telemetry_lock, user_key
+from dynamic_cache.cache_dispatcher import scored
 
 Event = dict[str, Any]
 
@@ -133,9 +134,12 @@ class Session:
 
 def group_sessions(events: list[Event]) -> list[Session]:
     """Events grouped by session_id, each in append order; sessions ordered by start time
-    (ties keep first appearance)."""
+    (ties keep first appearance). Events of unscored tasks (`scored()`) are left out, so a session of
+    nothing else is no session: it adds no clustering frame, snapshot or twin record."""
     by_id: dict[str, Session] = {}
     for e in events:
+        if not scored(str(e.get("task_id", ""))):
+            continue
         sid = e["session_id"]
         by_id.setdefault(sid, Session(sid)).events.append(e)
     return sorted(by_id.values(), key=lambda s: s.started_at)

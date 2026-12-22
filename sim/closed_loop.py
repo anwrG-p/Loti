@@ -25,10 +25,10 @@ if _BACKEND not in sys.path:
     sys.path.append(_BACKEND)
 
 from app.tools.exercise_generator import ExerciseGenerator  # noqa: E402
-from dynamic_cache.cache_dispatcher import KEEP_TRIALS, Dispatcher, Trial  # noqa: E402
+from dynamic_cache.cache_dispatcher import KEEP_TRIALS, Dispatcher, Trial, scored  # noqa: E402
 from dynamic_cache.generators import generate  # noqa: E402
 
-from .families import FAMILIES  # noqa: E402
+from .families import FAMILIES, response_family  # noqa: E402
 from .learners import PRESETS, Learner, make_learner  # noqa: E402
 from .matrix_model import radicals  # noqa: E402
 
@@ -47,16 +47,23 @@ class Config:
     session_trials: int = 12  # one matrix block (generators/matrix.py DEFAULT_BLOCK_SIZE)
     probe_every: int = 0  # 0: no probes
 
+    def __post_init__(self) -> None:
+        self.presets = tuple(self.presets)
+        if self.family not in FAMILIES or not self.presets or not set(self.presets) <= set(PRESETS):
+            raise ValueError(f"family must be one of {sorted(FAMILIES)}, presets from {PRESETS}")
+        if len(set(self.presets)) != len(self.presets):
+            raise ValueError(f"duplicate presets in {self.presets}")
+        for name, least in (("users_per_preset", 1), ("trials", 1), ("session_trials", 1), ("probe_every", 0)):
+            value = getattr(self, name)
+            if type(value) is not int or value < least:
+                raise ValueError(f"{name} must be an integer of at least {least}, got {value!r}")
+
     @classmethod
     def from_json(cls, doc: dict) -> "Config":
         unknown = set(doc) - set(cls.__dataclass_fields__)
         if unknown:
             raise ValueError(f"unknown config keys {sorted(unknown)}")
-        cfg = cls(**doc)
-        cfg.presets = tuple(cfg.presets)
-        if cfg.family not in FAMILIES or not set(cfg.presets) <= set(PRESETS):
-            raise ValueError(f"family must be one of {sorted(FAMILIES)}, presets from {PRESETS}")
-        return cfg
+        return cls(**doc)
 
 
 @dataclass
@@ -77,7 +84,8 @@ class TrialLog:
         return self.rows.get(key, [])[-KEEP_TRIALS:] if schema_type == SCHEMA else []
 
     def add(self, key: str, trial: Trial) -> None:
-        self.rows.setdefault(key, []).append(trial)
+        if scored(trial.marker.split("|")[2]):  # the production reader's rule (trials_by_schema)
+            self.rows.setdefault(key, []).append(trial)
 
 
 def make_dispatcher(registry: Path, trials, clock, seed: int, on_step=None) -> Dispatcher:
@@ -93,25 +101,35 @@ def make_dispatcher(registry: Path, trials, clock, seed: int, on_step=None) -> D
     )
 
 
-def run(cfg: Config, seed: int, log: TrialLog | None = None) -> list[dict]:
+def run(cfg: Config, seed: int, log: TrialLog | None = None, steps: list[dict] | None = None) -> list[dict]:
     """One seeded run: a row per trial (served and probe), in serving order. `log` swaps the trial
-    store (the parity test passes one backed by real JSONL telemetry)."""
-    root = np.random.SeedSequence(seed)
-    dispatcher_seed, *user_seeds = root.spawn(1 + cfg.users_per_preset * len(cfg.presets))
-    p_correct = FAMILIES[cfg.family]
+    store (the parity test passes one backed by real JSONL telemetry). `steps` collects every move of
+    the served level. A learner depends only on the seed, its preset and its number, so changing the
+    presets or the group size leaves every other learner's rows as they were."""
+    p_correct = response_family(cfg.family)
     probes = [generate(SCHEMA, PROBE_LEVEL, 10_000 + k) for k in range(cfg.trials // cfg.probe_every)] if cfg.probe_every else []
     clock, log = FakeClock(), (TrialLog() if log is None else log)
     rows: list[dict] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        d = make_dispatcher(Path(tmp), log, clock, int(dispatcher_seed.generate_state(1)[0]))
-        try:
-            users = [(p, i) for p in cfg.presets for i in range(cfg.users_per_preset)]
-            for (preset, i), ss in zip(users, user_seeds):
-                rng, probe_rng = (np.random.default_rng(s) for s in ss.spawn(2))  # probes never shift served draws
-                learner = make_learner(preset, rng, cfg.trials)
-                rows += _run_user(d, log, clock, f"{preset}-{i}", learner, rng, probe_rng, cfg, p_correct, probes)
-        finally:
-            d.close()
+
+    def on_step(key: str, schema_type: str, old: float, new: float) -> None:
+        if steps is not None:
+            steps.append({"user": key, "at": clock.now.isoformat(), "old_level": old, "new_level": new})
+
+    for preset in cfg.presets:
+        for i in range(cfg.users_per_preset):
+            ss = np.random.SeedSequence(seed, spawn_key=(PRESETS.index(preset), i))
+            served_ss, probe_ss, dispatcher_ss = ss.spawn(3)  # probes never shift served draws
+            rng, probe_rng = np.random.default_rng(served_ss), np.random.default_rng(probe_ss)
+            learner = make_learner(preset, rng, cfg.trials)
+            # Everyone gets the same probe items, each in their own order: one shared order would put
+            # the items' difficulty trend into every learner's probe slope.
+            own_probes = [probes[k] for k in probe_rng.permutation(len(probes))]
+            with tempfile.TemporaryDirectory() as tmp:
+                d = make_dispatcher(Path(tmp), log, clock, int(dispatcher_ss.generate_state(1)[0]), on_step)
+                try:
+                    rows += _run_user(d, log, clock, f"{preset}-{i}", learner, rng, probe_rng, cfg, p_correct, own_probes)
+                finally:
+                    d.close()
     return rows
 
 

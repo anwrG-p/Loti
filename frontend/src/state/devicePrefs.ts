@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { writeShared } from '../features/privacy/crossTabPurge'
 
 /* This device's preferences that F-D adds (ticket F-D), stored under one versioned key:
    - moodGuess: Momo's mood guess, OFF until the user turns it on in Settings (opt-in, ADR 0002, R18).
@@ -89,7 +90,7 @@ const pick = ({ moodGuess, moodNoticeSeen, cvdSafe, difficulty, voiceCoach, voic
 
 function save(prefs: StoredPrefs) {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ version: VERSION, ...pick(prefs) }))
+    writeShared(PREFS_KEY, JSON.stringify({ version: VERSION, ...pick(prefs) }))
   } catch {
     // Storage full or blocked: the prefs still hold for this visit.
   }

@@ -272,7 +272,7 @@ export default function TaskRunnerPage() {
                 Rapid Tapping Detected
               </span>
               <p className="text-sm text-amber-900 dark:text-amber-100">
-                We noticed very fast taps with some misses. Take a calm breath! Your score is protected with high uncertainty so this won't drag down your cognitive profile.
+                We noticed very fast taps with some misses. Take a calm breath! This round tells us less about what you can do.
               </p>
             </div>
           )}

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { sessionsThisWeek } from './dashboard'
 import { isPillarId, type PillarId } from './pillars'
 import type { SessionRecord } from './sessionStore'
+import { writeShared } from '../privacy/crossTabPurge'
 
 /* Yearly goals: the slice Loti's setGoal writes to (ticket 03). A target is the number of points
    (on the 0-100 pillar scale) the user wants to gain on that pillar this year. Each goal also keeps
@@ -66,7 +67,7 @@ export function loadGoals(): StoredGoals {
 
 function save(state: StoredGoals) {
   try {
-    localStorage.setItem(GOALS_KEY, JSON.stringify({ version: VERSION, ...state }))
+    writeShared(GOALS_KEY, JSON.stringify({ version: VERSION, ...state }))
   } catch {
     // Storage full or blocked: the goals still live for this visit.
   }

@@ -1,3 +1,4 @@
+import { markPurged } from '../features/privacy/crossTabPurge'
 import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -9,6 +10,8 @@ import { LotiBubbles } from '../features/loti/LotiBubbles'
 import { LOTI_SESSION_KEY, MAX_TURNS, loadLotiSession, useLotiSession } from '../features/loti/lotiSession'
 import { createCoachBrain, keywordCrisisGate } from '../features/loti/coachAdapter'
 import { tracker } from '../features/assessment/telemetry/tracker'
+import { deleteMyData } from '../features/privacy/myData'
+import type { LotiMessage } from '../features/loti/types'
 
 function Where() {
   const loc = useLocation()
@@ -44,11 +47,13 @@ beforeEach(() => {
 afterEach(() => {
   cleanup() // unmount before the stores reset, so the reset does not re-render the page
   vi.useRealTimers()
+  tracker.resetConsent()
   useLotiSession.getState().clear()
   useSessionStore.getState().clearSessions()
   useGoalsStore.getState().clearGoals()
   sessionStorage.clear()
   localStorage.clear()
+  markPurged() // the purge mark went with it: start the next test under a new one
 })
 
 describe('CoachPage (/coach)', () => {
@@ -261,6 +266,66 @@ describe('CoachPage (/coach)', () => {
     expect(screen.getByTestId('coach-consent-banner')).toBeInTheDocument()
   })
 
+  it('does not prompt again after a coach refusal', () => {
+    tracker.setCoachConsent(false)
+    renderAt('/coach', <CoachPage brain={createCoachBrain({ enabled: true, crisisGate: keywordCrisisGate })} />)
+    expect(screen.queryByTestId('coach-consent-banner')).toBeNull()
+  })
+
+  it('keeps legacy, pre-consent and crisis exchanges visible but out of later transcripts, even after reload', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem(LOTI_SESSION_KEY, JSON.stringify({
+      version: 1, turns: [{ from: 'you', text: 'legacy text' }, { from: 'loti', text: 'legacy reply' }],
+      current: { id: 'old', text: 'legacy question', choices: [] },
+    }))
+    useLotiSession.setState(loadLotiSession())
+    const transport = vi.fn(() => ({ id: 'coach', text: 'shared answer', choices: [] }))
+    const brain = createCoachBrain({
+      enabled: true, crisisGate: keywordCrisisGate, transport,
+      consented: () => tracker.getStatus().coachConsent === 'granted',
+    })
+    const page = renderAt('/coach', <CoachPage brain={brain} />)
+    const send = async (text: string) => {
+      await user.type(screen.getByRole('textbox'), text)
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+    }
+    await send('private question')
+    await user.click(screen.getByRole('button', { name: 'Enable AI replies' }))
+    await send('I want to hurt myself')
+    await send('shared question')
+    expect(transport).toHaveBeenCalledTimes(1)
+    page.unmount()
+    useLotiSession.setState(loadLotiSession())
+    renderAt('/coach', <CoachPage brain={brain} />)
+    await send('next question')
+    for (const text of ['legacy text', 'legacy reply', 'legacy question', 'private question', 'reflecting on your practice', 'I want to hurt myself', 'emergency number']) {
+      expect(log()).toHaveTextContent(text)
+    }
+    expect(transport).toHaveBeenNthCalledWith(1, 'shared question', expect.anything(), [])
+    expect(transport).toHaveBeenNthCalledWith(2, 'next question', expect.anything(), [
+      { from: 'you', text: 'shared question' }, { from: 'loti', text: 'shared answer' },
+    ])
+  })
+
+  it.each(['resolve', 'reject'])('a late coach request cannot restore a purged talk on %s', async (outcome) => {
+    const user = userEvent.setup()
+    let finish!: () => void
+    const pending = new Promise<LotiMessage>((resolve, reject) => {
+      finish = () => outcome === 'resolve' ? resolve({ id: 'late', text: 'late reply', choices: [] }) : reject(new Error('offline'))
+    })
+    tracker.setCoachConsent(true)
+    const brain = createCoachBrain({ enabled: true, crisisGate: keywordCrisisGate, consented: () => true, transport: () => pending })
+    const page = renderAt('/coach', <CoachPage brain={brain} />)
+    await user.type(screen.getByRole('textbox'), 'pending question')
+    await user.click(screen.getByRole('button', { name: 'Send' }))
+    page.unmount()
+    expect(await deleteMyData()).toBe(true)
+    finish()
+    await pending.catch(() => null)
+    expect(useLotiSession.getState().turns).toEqual([])
+    expect(sessionStorage.getItem(LOTI_SESSION_KEY)).toBeNull()
+  })
+
   it('typing a message into chat input appends user turn and renders Loti reply', async () => {
     const user = userEvent.setup()
     const mockBrain = {
@@ -277,7 +342,7 @@ describe('CoachPage (/coach)', () => {
     await user.click(screen.getByRole('button', { name: /send/i }))
 
     expect(mockBrain.ask).toHaveBeenCalledTimes(1)
-    expect(mockBrain.ask).toHaveBeenCalledWith('How can I stay focused?', expect.anything(), expect.anything())
+    expect(mockBrain.ask).toHaveBeenCalledWith('How can I stay focused?', expect.anything(), [], expect.any(Function))
     expect(within(log()).getByText('How can I stay focused?')).toBeInTheDocument()
     expect(within(log()).getByText('Great focus strategy!')).toBeInTheDocument()
   })

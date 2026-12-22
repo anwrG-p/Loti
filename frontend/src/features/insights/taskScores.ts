@@ -5,6 +5,10 @@ import type { InputScore, TaskScores } from './pillars'
 /* Telemetry events -> the doc's 0-100 inputs (the mapping table is in pillars.ts). Pure: the
    caller passes one session's events; nothing is added to the server contract. */
 
+/** Whether an event may count toward a score. AI-written variants (`{schema}-llm-{hash}`) are stored but
+    never scored: the server's rule, `scored()` in dynamic_cache/cache_dispatcher.py. */
+export const isScored = (e: TelemetryEvent) => !e.task_id.includes('-llm-')
+
 /** The exercise an event came from. The event has no schema_type and task_id is the server's own
     (only mock ids carry a prefix), so it is read from the trial_meta signature, which is unique per
     exercise (assessment_engine/README.md, "trial_meta by schema_type"). Matrix logs no extra keys,
@@ -89,7 +93,8 @@ const num = (e: TelemetryEvent, key: string) => {
 }
 const input = (fraction: number, trials: number): InputScore => ({ score: 100 * clamp01(fraction), trials })
 
-export function taskScores(events: readonly TelemetryEvent[]): TaskScores {
+export function taskScores(all: readonly TelemetryEvent[]): TaskScores {
+  const events = all.filter(isScored)
   const by = new Map<SchemaType, TelemetryEvent[]>()
   for (const e of events) {
     const s = schemaOf(e)

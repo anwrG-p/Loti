@@ -68,6 +68,7 @@ from app.privacy.telemetry_store import (
 from brain_twin_jepa import profile
 from brain_twin_jepa.profile import PILLARS, SessionSummary
 from brain_twin_jepa.telemetry_io import Session, read_sessions
+from dynamic_cache.cache_dispatcher import scored, stored_doc
 
 log = logging.getLogger(__name__)
 
@@ -225,14 +226,7 @@ def _delete(key: str, directory: Path | None) -> int:
 def _export(key: str, directory: Path | None) -> dict | None:
     path = _path(key, directory)
     with _lock(key):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
-    try:
-        return json.loads(text)
-    except ValueError:
-        return {"unreadable": text}
+        return stored_doc(path)
 
 
 register_user_store("state_bus", delete=_delete, export=_export)
@@ -474,7 +468,7 @@ def _tail_session_ids(key: str, start: int, end: int) -> tuple[set[str], datetim
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict):
+        if isinstance(row, dict) and scored(str(row.get("task_id", ""))):  # as group_sessions reads them
             ids.add(str(row.get("session_id")))
             r = profile._received(row)
             if r is not None and (newest is None or r > newest):
@@ -539,10 +533,12 @@ def task_archetype(key: str) -> str:
 
 
 def task_pillars(key: str) -> dict[str, float | None] | None:
-    """Dispatcher `pillars=` callback: the latest pillar scores, for a new staircase's seed."""
+    """Dispatcher `pillars=` callback: the latest pillar scores, for a new staircase's seed.
+
+    A full refresh: the light one keeps the open session's scores as they stood after its first
+    trial or two, and the seed is read once per exercise, so that noise would stay."""
     try:
-        st = refresh_light(key)
-        return st.pillars if st else None
+        return refresh(key).pillars
     except Exception as e:
         log.warning("state bus: pillar lookup failed (%s); no projection", type(e).__name__)
         return None
