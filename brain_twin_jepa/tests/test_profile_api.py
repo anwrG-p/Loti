@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from fastapi.testclient import TestClient
+from backend.tests.auth_helpers import authenticated_client
 
 from app.main import app
 from app.privacy import telemetry_store
@@ -35,7 +35,7 @@ def gmm_file(tmp_path_factory):
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     monkeypatch.setenv("TELEMETRY_DIR", str(tmp_path / "telemetry"))
-    return TestClient(app)
+    return authenticated_client(monkeypatch)
 
 
 @pytest.fixture
@@ -132,10 +132,10 @@ SNAPSHOT = {
 # --- the profile --------------------------------------------------------------------------------
 
 
-def test_unknown_user_is_not_enough_data(client):
-    r = client.get(PROFILE, params={"user_id": "nobody"})
+def test_registered_user_without_sessions_is_not_enough_data(client):
+    r = client.get(PROFILE, params={"user_id": "u1"})
     assert r.status_code == 200
-    assert r.json() == {"user_id": "nobody", "status": "not_enough_data", "sessions": 0, "min_sessions": 1}
+    assert r.json() == {"user_id": "u1", "status": "not_enough_data", "sessions": 0, "min_sessions": 1}
 
 
 def test_profile_contract_snapshot(client, with_model, with_twin):
@@ -245,12 +245,17 @@ def test_the_horizon_bound_matches_the_twin():
 # --- privacy, errors, U5 --------------------------------------------------------------------------
 
 
-def test_no_brain_region_names_anywhere(client, with_model, with_twin):
+def test_no_brain_region_names_anywhere(client, with_model, with_twin, monkeypatch):
     add_user("u1", 4)
     state_bus.record_step("u1", "n_back", 0.5, 0.6)
-    assert_no_region_names(client.get(PROFILE, params={"user_id": "u1"}).json())
-    assert_no_region_names(client.post(EVALUATE, json={"user_id": "u1"}).json())
-    assert_no_region_names(client.get(PROFILE, params={"user_id": "nobody"}).json())
+    empty = authenticated_client(monkeypatch, "nobody", purposes=())
+    for response in (
+        client.get(PROFILE, params={"user_id": "u1"}),
+        client.post(EVALUATE, json={"user_id": "u1"}),
+        empty.get(PROFILE, params={"user_id": "nobody"}),
+    ):
+        assert response.status_code == 200
+        assert_no_region_names(response.json())
 
 
 def test_too_large_is_413_and_a_busy_store_is_503(client, monkeypatch):
@@ -269,10 +274,10 @@ def test_export_and_delete_cover_the_new_state(client, with_model):
     client.get(PROFILE, params={"user_id": "u1"})
     rows = [json.loads(x) for x in client.get("/v1/user/export", params={"user_id": "u1"}).text.splitlines()]
     assert any(r.get("record") == "state_bus" and r["data"]["gate"] for r in rows)
-    client.delete("/v1/user/telemetry", params={"user_id": "u1"})
+    assert client.delete("/v1/user/telemetry", params={"user_id": "u1"}).status_code == 200
     assert not (state_bus.state_dir() / "u1.json").exists()
-    assert client.get("/v1/user/export", params={"user_id": "u1"}).status_code == 404
-    assert client.get(PROFILE, params={"user_id": "u1"}).json()["status"] == "not_enough_data"
+    assert client.get("/v1/user/export", params={"user_id": "u1"}).status_code == 401
+    assert client.get(PROFILE, params={"user_id": "u1"}).status_code == 401
 
 
 def test_collaboration_is_not_enough_data_and_claims_no_archetype_weights(client, with_model):
@@ -424,8 +429,8 @@ def test_every_coach_line_fits_lotis_shape(pillar, sign):
         assert numbers_in(line) == set() and lint_text(line) == []
 
 def test_req_be_03_historical_snapshots_and_req_be_04_fatigue_grid(client, with_model, with_twin):
-    add_user("u_time_travel", 3)
-    body = client.get(PROFILE, params={"user_id": "u_time_travel"}).json()
+    add_user("u1", 3)
+    body = client.get(PROFILE, params={"user_id": "u1"}).json()
     assert body["status"] == "ok"
     assert "snapshots" in body and len(body["snapshots"]) == 3
     s0 = body["snapshots"][0]

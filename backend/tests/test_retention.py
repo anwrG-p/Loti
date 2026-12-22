@@ -184,3 +184,38 @@ def test_cli_defaults_to_30_days(tmp_path, monkeypatch, capsys):
     ])
     assert retention.main([]) == 0
     assert json.loads(capsys.readouterr().out)["kept"] == 1
+
+
+def test_bad_file_does_not_block_other_files_or_stores(caplog):
+    folder = telemetry_store.telemetry_dir()
+    (folder / "a-private.jsonl").write_bytes(b"\xff")
+    expired = [folder / "b.jsonl", telemetry_store.coach_dir() / "b.jsonl"]
+    for path in expired:
+        write(path, [line_from_now(400)])
+    retention.sweep(30)
+    assert all(not path.exists() for path in expired)
+    assert "skipped one file" in caplog.text and "a-private" not in caplog.text
+
+
+def test_idle_sweep_serializes_expiry_check_and_unlink(tmp_path, monkeypatch):
+    from dynamic_cache.cache_dispatcher import FILE_LOCK, purge_idle
+
+    expired = tmp_path / "idle.json"
+    expired.write_text("{}")
+    os.utime(expired, (0, 0))
+    original_stat, original_unlink = Path.stat, Path.unlink
+    checked = []
+
+    def stat(path, *args, **kwargs):
+        if path == expired:
+            checked.append(FILE_LOCK.locked())
+        return original_stat(path, *args, **kwargs)
+
+    def unlink(path, *args, **kwargs):
+        if path == expired:
+            assert checked[-1] and FILE_LOCK.locked()
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert purge_idle(tmp_path) == 1

@@ -1,10 +1,11 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from app.privacy.telemetry_store import ID_PATTERN, LockTimeout, append_events
+from app.privacy.auth import Authorization, active_user, require_consent, require_user, store_busy, unauthorized
+from app.privacy.telemetry_store import ID_PATTERN, UserErased, append_events, user_key
 from assessment_engine.anomaly_detector import detect_button_masher
 
 # The anonymous device id (R13) and the session id. user_id is also a file name: no dots or
@@ -56,7 +57,7 @@ class TelemetryEvent(BaseModel):
         return self
 
 
-Batch = Annotated[list[TelemetryEvent], Field(max_length=100)]
+Batch = Annotated[list[TelemetryEvent], Field(min_length=1, max_length=100)]
 
 # Mounted by app/main.py. The frontend tracker (frontend/src/features/assessment/telemetry) posts here.
 # Thin wrapper: the append, the lock and the id lowercasing live in app.privacy.telemetry_store.
@@ -64,21 +65,25 @@ router = APIRouter()
 
 
 @router.post("/v1/telemetry/event", status_code=202)
-def ingest(body: TelemetryEvent | Batch) -> dict[str, int]:
+def ingest(body: TelemetryEvent | Batch, authorization: Authorization = None) -> dict[str, int]:
     # Sync handler, so it runs in the threadpool: waiting on the lock never stalls the event loop.
     events = body if isinstance(body, list) else [body]
-    event_dicts = [e.model_dump(mode="json") for e in events]
-    for ed in event_dicts:
-        # The server's detector decides these, always: a client could otherwise clear its own
-        # anomaly flag or down-weight honest trials. Whatever the client sent is overwritten.
-        r = detect_button_masher(ed)
-        ed["anomaly_flag"] = r.anomaly_type if r.is_anomaly else None
-        ed["uncertainty_weight"] = r.uncertainty_weight if r.is_anomaly else 1.0
-        ed["confidence_score"] = r.confidence_score if r.is_anomaly else 1.0
     try:
-        accepted = append_events(event_dicts)
-    except LockTimeout:
-        raise HTTPException(
-            status_code=503, detail="telemetry store busy", headers={"Retry-After": "1"}
-        )
+        key = require_user(events[0].user_id, authorization)
+        if any(user_key(event.user_id) != key for event in events):
+            raise unauthorized()
+        with active_user(key):
+            require_consent(key, "telemetry")
+            event_dicts = [e.model_dump(mode="json") for e in events]
+            for ed in event_dicts:
+                # The server's detector overwrites the client-supplied scores and flag.
+                r = detect_button_masher(ed)
+                ed["anomaly_flag"] = r.anomaly_type if r.is_anomaly else None
+                ed["uncertainty_weight"] = r.uncertainty_weight if r.is_anomaly else 1.0
+                ed["confidence_score"] = r.confidence_score if r.is_anomaly else 1.0
+            accepted = append_events(event_dicts)
+    except UserErased:
+        raise unauthorized() from None
+    except (OSError, ValueError):
+        raise store_busy() from None
     return {"accepted": accepted}

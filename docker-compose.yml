@@ -13,6 +13,7 @@ services:
       - path: backend/.env
         required: false
     environment:
+      - CONSENT_DIR=/data/consent
       - CORS_ALLOW_ORIGINS=${CORS_ALLOW_ORIGINS:-http://localhost:5173}
     volumes:
       # A named volume, not a bind mount: the image runs as uid 10001, and Docker seeds a new
@@ -20,6 +21,7 @@ services:
       # Linux with no host chown. The JSONL stays off the host folder; read it through
       # GET /v1/user/export or `docker compose cp backend:/data/telemetry ./out`. Retention:
       # docker compose exec backend python -m backend.app.privacy.retention --days 30
+      - consent:/data/consent
       - telemetry:/data/telemetry
       # GET /v1/tasks/next's per-user registry (seen filter, session answers); same reasoning.
       - task_registry:/data/task_registry
@@ -34,6 +36,7 @@ services:
       - state_bus:/data/state_bus
 
 volumes:
+  consent:
   telemetry:
   task_registry:
   coach:

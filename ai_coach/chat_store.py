@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from app.privacy.telemetry_store import coach_dir, telemetry_lock, user_key
+from app.privacy.consent_store import coach_grant
+from app.privacy.telemetry_store import coach_dir, consent_dir, telemetry_lock, user_key
 
 RECORD = "coach_turn"
 
@@ -37,6 +38,7 @@ def append_exchange(
     directory: Optional[Path] = None,
     received_at: Optional[datetime] = None,
     lock_timeout: Optional[float] = None,
+    grant: Optional[int] = None,
 ) -> int:
     """Append the user's turn and Loti's reply under the store lock.
 
@@ -50,7 +52,10 @@ def append_exchange(
         {**base, "from": "you", "kind": kind, "text": user_text},
         {**base, "from": "loti", "reply_source": reply_source, "text": reply_text},
     ]
-    with telemetry_lock(directory, timeout=lock_timeout):
+    with telemetry_lock(consent_dir(), timeout=lock_timeout), telemetry_lock(directory, timeout=lock_timeout):
+        current = coach_grant(key)
+        if not current or (grant is not None and grant != current):
+            return 0
         with open(directory / f"{key}.jsonl", "a", encoding="utf-8") as f:
             for row in rows:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")

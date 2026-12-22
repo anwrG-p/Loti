@@ -29,10 +29,11 @@ RUN python -m brain_twin_jepa.bootstrap
 
 # Run as an unprivileged user; it owns only the per-user data folders and the LLM variant folder.
 RUN useradd --system --no-create-home --uid 10001 app \
-    && mkdir -p /data/telemetry /data/task_registry /data/coach /data/llm_variants /data/state_bus \
-    && chown app /data/telemetry /data/task_registry /data/coach /data/llm_variants /data/state_bus
+    && mkdir -p /data/telemetry /data/consent /data/task_registry /data/coach /data/llm_variants /data/state_bus \
+    && chown app /data/telemetry /data/consent /data/task_registry /data/coach /data/llm_variants /data/state_bus
 USER app
 
+ENV CONSENT_DIR=/data/consent
 ENV TELEMETRY_DIR=/data/telemetry
 ENV TASK_REGISTRY_DIR=/data/task_registry
 ENV COACH_DIR=/data/coach

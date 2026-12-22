@@ -5,9 +5,8 @@ import math
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from backend.tests.auth_helpers import authenticated_client
 
-from app.main import app
 from app.privacy import telemetry_store
 from app.privacy.telemetry_store import EXPORT_MAX_BYTES, LockTimeout, append_events, telemetry_lock
 from brain_twin_jepa.features import session_features
@@ -95,7 +94,7 @@ def test_same_item_in_two_sessions_is_not_a_duplicate():
 def test_ingest_to_features_round_trip_matches_golden(monkeypatch, tmp_path):
     """Golden events through the real HTTP ingest, read back and scored: same values as the TS."""
     monkeypatch.setenv("TELEMETRY_DIR", str(tmp_path))
-    client = TestClient(app)
+    client = authenticated_client(monkeypatch, "golden_user", purposes=("telemetry",))
     case = CASES["duplicates"]
     events = case["events"]
     for k in range(0, len(events), 100):

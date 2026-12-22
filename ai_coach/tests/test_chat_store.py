@@ -4,6 +4,12 @@ from datetime import datetime, timezone
 import pytest
 
 from ai_coach import chat_store
+from backend.tests.auth_helpers import authenticated_client
+
+
+@pytest.fixture(autouse=True)
+def consent(monkeypatch):
+    authenticated_client(monkeypatch, purposes=("coach",))
 
 
 def test_append_writes_the_users_turn_and_lotis_reply(tmp_path):

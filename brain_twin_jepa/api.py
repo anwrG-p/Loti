@@ -2,8 +2,8 @@
 
 GET /v1/dashboard/profile?user_id=...&h=1
     The user's profile from their own telemetry (contract: docs/ui/contracts.md). 200 with
-    `status: "not_enough_data"` below PROFILE_MIN_SESSIONS scored sessions (an unknown user
-    included); otherwise `status: "ok"` with pillars, archetype (or null + archetype_reason),
+    `status: "not_enough_data"` below PROFILE_MIN_SESSIONS scored sessions.
+    Otherwise `status: "ok"` with pillars, archetype (or null + archetype_reason),
     forecast in shadow mode (or null + forecast_reason), collaboration and why_this.
     h (1..6) is the forecast horizon in sessions; anything else is 422.
 
@@ -25,7 +25,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.lifecycle import on_startup
-from app.privacy.telemetry_store import ID_PATTERN, LockTimeout, user_key
+from app.privacy.auth import Authorization, active_user, require_user
+from app.privacy.telemetry_store import ID_PATTERN, LockTimeout
 from brain_twin_jepa import profile, state_bus
 from brain_twin_jepa.telemetry_io import EventsTooLarge
 
@@ -47,10 +48,11 @@ def _refresh(key: str):
 
 
 @router.get("/v1/dashboard/profile", responses={413: {}, 503: {}})
-def dashboard_profile(user_id: UserId, h: Horizon = 1) -> dict[str, Any]:
-    key = user_key(user_id)
-    r = _refresh(key)
-    return profile.build(key, r.sessions, r.summaries, r.state, h)
+def dashboard_profile(user_id: UserId, h: Horizon = 1, authorization: Authorization = None) -> dict[str, Any]:
+    key = require_user(user_id, authorization)
+    with active_user(key):
+        r = _refresh(key)
+        return profile.build(key, r.sessions, r.summaries, r.state, h)
 
 
 class EvaluateRequest(BaseModel):
@@ -60,12 +62,13 @@ class EvaluateRequest(BaseModel):
 
 
 @router.post("/v1/clustering/evaluate", responses={413: {}, 501: {}, 503: {}})
-def clustering_evaluate(req: EvaluateRequest) -> dict[str, Any]:
-    model, _ = profile.cluster_model()
-    if model is None:
-        raise HTTPException(status_code=501, detail="no clustering model is installed")
-    key = user_key(req.user_id)
-    r = _refresh(key)
+def clustering_evaluate(req: EvaluateRequest, authorization: Authorization = None) -> dict[str, Any]:
+    key = require_user(req.user_id, authorization)
+    with active_user(key):
+        model, _ = profile.cluster_model()
+        if model is None:
+            raise HTTPException(status_code=501, detail="no clustering model is installed")
+        r = _refresh(key)
     state = r.state
     if not state.tasks or state.model_id != model.model_id:
         return {"user_id": key, "status": "not_enough_data"}

@@ -6,31 +6,68 @@ The types live in code, not here:
 
 `VITE_USE_MOCKS=true` (the default) uses local fixtures; `false` calls the server. The Vite dev server proxies `/v1` to `http://localhost:8000`.
 
-## Endpoints (`backend/app`, the one server)
+## Registration and authorization
 
-| Endpoint | Status | Contract |
-| :--- | :--- | :--- |
-| `POST /v1/telemetry/event` | Live | One event or a batch of up to 100. Fields: `user_id`, `session_id`, `task_id`, `trial_index`, `dimension`, `score_norm` (0..1), `response_time_ms`, `error_flag`, `error_burst`, `hesitation_jitter`, `keystroke_latency_ms`, `trial_meta`, `client_ts`, plus optional voice fields that require `voice_opt_in`. Returns `202 {"accepted": n}`. Sent only after "Save my answers". |
-| `DELETE /v1/user/telemetry?user_id=` | Live | Deletes everything stored for the id. Returns the counts actually removed: `{"deleted_events", "deleted_chat_turns", "deleted_files"}`. Covers every per-user store (telemetry, chat history, task registry, state bus). No certificate. |
-| `GET /v1/user/export?user_id=` | Live | The stored events as JSONL, then one tagged line per other store (`"record": "coach_turn"`, `"task_registry"`, `"state_bus"`); 404 when nothing is stored. |
-| `GET /v1/tasks/next` | Live (BE-04) | `{ task_id, dimension, schema_type, params, surface_seed }`. New difficulty staircases start from the user's latest skill scores (BE-11 state bus). The full contract is the `dynamic_cache/api.py` docstring. |
-| `GET /v1/dashboard/profile` | Live (BE-11) | The 5 skills (latest and average, with uncertainty), the practice style, the forecast in shadow mode, the collaboration score and the "why this" trail. See [Profile](#get-v1dashboardprofile) below. |
-| `POST /v1/coach/chat` | Live (BE-06) | Loti's AI mode. Only with the keyword crisis gate, then the backup classifier, a configured key and `VITE_LOTI_COACH=on` (R14). Never carries Momo's mood ([ADR 0002](../adr/0002-no-server-side-emotion-inference.md)). The contract is the `ai_coach/api.py` docstring. |
-| `GET /v1/coach/collaboration-score` | Live (BE-06) | Computed from real chat history only. |
-| `POST /v1/clustering/evaluate` | Live (BE-11) | The user's practice style, through the hysteresis gate. See [Evaluate](#post-v1clusteringevaluate) below. |
+Call `POST /v1/user/register` with no body or authorization. A 201 returns `{user_id, token}`. The ID is a server-issued UUIDv4 and the token is a 43-character secret shown once. Keep the pair together. Old client-generated IDs cannot be claimed. The global limit is 100 registrations per hour.
 
-User ids are anonymous device ids, lowercased on the server (R13). A route that cannot compute a value answers 501 or `not_enough_data`, never a placeholder (R15).
+Send `Authorization: Bearer <token>` on every route below. Keep the token out of URLs. Use `Content-Type: application/json` for POST bodies. GET and DELETE take query parameters only. IDs are case-insensitive. Responses are JSON except for the export download.
+
+- 401 returns `{"detail":"invalid credentials"}` and `WWW-Authenticate: Bearer` for missing, bad, mismatched or erased credentials.
+- 422 returns `{detail: [...]}` for invalid fields. Validation may run before authentication.
+- 429 on registration or tasks returns `{detail}` with `Retry-After` in seconds.
+- 503 returns `{detail}` and `Retry-After: 1` for unavailable storage or tasks.
+
+## Consent
+
+`GET /v1/user/consent?user_id=<id>` returns 200. A newly registered user receives this snapshot.
+
+```json
+{"user_id":"<id>","age_band":null,"purposes":{"telemetry":false,"coach":false,"model_training":false}}
+```
+
+`POST /v1/user/consent` takes exactly `{user_id, purpose, granted, age_band, policy_version}`. Send a JSON boolean for `granted`, a policy version string of 1–64 characters, and one of the three purpose keys above. A 200 returns the updated snapshot. Send `false` to withdraw. Only the decision is recorded for `model_training`. No training uses user data.
+
+| Age band | Allowed grants |
+| --- | --- |
+| `under_16` | None. This ID cannot later declare an older band. |
+| `16_17` | `telemetry`, `coach` |
+| `18_plus` | All three |
+
+A forbidden grant returns 403 with `{"detail":{"code":"consent_age_restricted"}}`. The server still records a denial and revokes any grants disallowed by the new age band. Read the snapshot again. An attempt to move up from `under_16` returns 409 with `detail.code = age_band_locked`. Withdrawal stops future use and leaves existing records in place.
+
+## Telemetry and tasks
+
+`POST /v1/telemetry/event` takes one event or 1–100 events for the same ID and returns 202 `{accepted}`. Mixed IDs return 401 without writing. Without telemetry consent it returns 403 with `detail.code = telemetry_consent_required`.
+
+- Required fields are `user_id`, `session_id` (1–64 letters, digits, dash or underscore), `task_id` (1–48 characters), `trial_index` (nonnegative integer), `dimension`, `score_norm` (0–1), `response_time_ms` (0–600000), `error_flag` (boolean), `error_burst` (nonnegative integer), `hesitation_jitter` (nonnegative) and `client_ts` (ISO datetime).
+- Optional fields are `keystroke_latency_ms`, `trial_meta` (up to 16 scalar entries), `voice_opt_in`, `voice_latency_ms` and `vocal_pace_hz`. Voice values require opt-in. The server overwrites `anomaly_flag`, `uncertainty_weight` and `confidence_score`.
+
+`GET /v1/tasks/next?user_id=<id>` returns 200 `{task_id, dimension, schema_type, params, surface_seed}`. Optional filters are `schema_type`, `dimension`, `session_id`, `seq` (0–100000, default 0) and `inks` (`classic` by default or `cvd_safe`). The task quota is 120 per hour and 400 per day per ID. No telemetry grant is needed to get a task.
+
+## Coach
+
+`POST /v1/coach/chat` takes `{user_id, message, kind, transcript?, anomaly_flag?}`. Use `typed` or `choice` for kind. A transcript contains up to 200 `{from, text}` turns from `you` or `loti`. Message and turn text are 1–1000 characters. Missing coach consent returns 403 with `detail.code = coach_consent_required`, including in offline mode.
+
+A 200 returns `{crisis, reply_source, message: {id, text, choices, pose?}}`. A provider moderation block during classification or generation returns `crisis: true` and `reply_source: "crisis_signpost"`. An in-flight answer can arrive after withdrawal. No further provider call starts for the turn and the exchange is discarded.
+
+`GET /v1/coach/collaboration-score?user_id=<id>` returns 200 with `{status:"not_enough_data", evidence?}` or `{status:"ok", composite_score, dimension_scores, dimension_weights, growth_recommendation, evidence}`. Evidence contains `typed_turns` and `marked_turns`.
+
+## Export and deletion
+
+`GET /v1/user/export?user_id=<id>` returns 200 `application/x-ndjson` with `Content-Disposition: attachment; filename="<lowercase-id>-my-data.jsonl"`. Rows include telemetry, owned auxiliary files (`record: "file"`), chat (`coach_turn`), consent (`consent`), and registered stores (`task_registry`, `state_bus`) when present. Credentials are excluded. Empty exports return 404 and exports over 50 MiB return 413.
+
+`DELETE /v1/user/telemetry?user_id=<id>` erases all those stores and the credential. A 200 returns `{deleted_events, deleted_chat_turns, deleted_files}` for this attempt, including the ledger and credential in the file count. Discard the pair after success. On 503 keep it and retry DELETE with the same token. Once marked for erasure, all other requests for that ID return 401. A successful delete leaves only a hashed-ID marker. See [ADR 0003](../adr/0003-server-credentials-consent-and-erasure.md).
 
 ## `GET /v1/dashboard/profile`
 
 `GET /v1/dashboard/profile?user_id=<id>&h=<1..6>`. `h` is the forecast horizon in sessions (default 1); any other value is 422. The profile is computed from the user's stored telemetry on every call.
 
 **Statuses:**
-- 200 is the answer, including for an unknown user.
+- 200 covers both profile shapes for an authenticated user.
 - 413 means the stored telemetry is over the read limit.
 - 503 + `Retry-After` means the store is busy; retry.
 
-**Not enough data.** Returned when no session has scored any skill yet (an unknown user included):
+**Not enough data.** Returned when no session has scored any skill yet. A `collaboration` section may also be present when typed chat provides evidence.
 
 ```json
 {"user_id": "u1", "status": "not_enough_data", "sessions": 0, "min_sessions": 1}
@@ -56,6 +93,8 @@ User ids are anonymous device ids, lowercased on the server (R13). A route that 
   "forecast": {"status": "ok", "validated": false, "mode": "shadow", "source": "synthetic: ...", "h": 1, "...": "BE-10 payload"},
   "forecast_reason": null,
   "collaboration": {"status": "not_enough_data"},
+  "snapshots": [{"snapshot_id":"s1","timestamp_iso":"2026-11-01T10:50:00Z","trigger_event":"session_complete","profile_pct":{},"uncertainty_sigma":{},"cluster_id":"mixed"}],
+  "fatigue_grid": [{"day_of_week":0,"time_of_day_bucket":"morning","mean_rt_ms":480,"error_rate":0.1,"session_count":1}],
   "why_this": [
     {"kind": "harder", "reason": "Memory Gauntlet got a little harder because your recent rounds went well.", "at": "2026-11-01T10:54:02+00:00"},
     {"kind": "style", "reason": "Your practice style reads as Methodical solver.", "at": "2026-11-01T10:50:00+00:00"}

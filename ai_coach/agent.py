@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ai_coach.collaboration_scorer import CollaborationScorer
+from ai_coach.llm_gemini import GeminiBlocked
 from ai_coach.crisis_classifier import ClassifierError, CrisisClassifier, Risk
 from ai_coach.safety_guardrails import (
     CRISIS_REPLY_EN,
@@ -355,11 +356,9 @@ class AICoachAgent:
                     previous=context_turn.content if context_turn is not None else None,
                     loti_said=loti_said,
                 )
-            except ClassifierError as exc:
+            except ClassifierError:
                 self.reply_source_counts["classifier_error"] += 1
-                # ClassifierError messages are fixed strings, a GeminiError status or a type name:
-                # no user text, and never the classifier's reason.
-                logger.warning("coach crisis classifier failed (%s); failing closed, LLM not called", exc)
+                logger.warning("coach crisis classifier failed; failing closed, LLM not called")
                 verdict = None
                 llm_allowed = False
             french = reads_french(message)
@@ -470,6 +469,10 @@ class AICoachAgent:
             raw_reply: Any = self.llm_callable(messages_payload)
             if not isinstance(raw_reply, str) or not raw_reply.strip():
                 raise ValueError(f"LLM returned an empty or non-text reply ({type(raw_reply).__name__})")
+        except GeminiBlocked:
+            reply = CRISIS_SIGNPOST_FR if reads_french(message) else CRISIS_SIGNPOST_EN
+            self.reply_source_counts[ReplySource.CRISIS_SIGNPOST.value] += 1
+            return reply, SafetyMetadata(is_safe=True), ReplySource.CRISIS_SIGNPOST
         except Exception as exc:  # noqa: BLE001 - an LLM failure must degrade the reply, never the chat
             self.reply_source_counts[ReplySource.OFFLINE_AFTER_LLM_ERROR.value] += 1
             # Log the error type only: the message of an LLM error can echo the user's words.

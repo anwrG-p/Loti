@@ -57,7 +57,9 @@ from ai_coach.llm_config import active_llm_config
 from ai_coach.llm_gemini import GeminiRunner, config_from_env
 from ai_coach.llm_openrouter import OpenRouterRunner
 from ai_coach.schemas import ChatMessage, ChatMessageRole, ChatRequest, ReplySource
-from app.privacy.telemetry_store import ID_PATTERN, LockTimeout, user_key
+from app.privacy.auth import Authorization, active_user, require_consent, require_user
+from app.privacy.consent_store import coach_grant
+from app.privacy.telemetry_store import ID_PATTERN, consent_dir, telemetry_lock, user_key
 from brain_twin_jepa import state_bus
 
 logger = logging.getLogger(__name__)
@@ -120,7 +122,7 @@ def stored_loti_replies(key: str, timeout: float) -> frozenset:
         return frozenset()
     try:
         rows = chat_store.read_turns(key, timeout=timeout)
-    except LockTimeout:
+    except (OSError, UnicodeError):
         return frozenset()
     return frozenset(
         part
@@ -195,23 +197,47 @@ def get_runner() -> Optional[Any]:
         return _runner
 
 
+PROVIDERS = (GeminiRunner, OpenRouterRunner)
+
+
 class TurnRunner:
     """A runner bound to one turn's deadline: the classifier and the coach call share it."""
 
-    def __init__(self, runner: Any, deadline: float):
+    def __init__(self, runner: Any, deadline: float, key: str, grant: int):
         self._runner, self._deadline = runner, deadline
+        self._key, self._grant = key, grant
+
+    def _check(self) -> None:
+        with telemetry_lock(consent_dir(), timeout=max(0, self._deadline - time.monotonic())):
+            if coach_grant(self._key) != self._grant:
+                raise PermissionError("coach consent withdrawn")
+
+    def _options(self) -> dict:
+        # Queued providers check on the worker just before sending. Inline runners check here.
+        if isinstance(self._runner, PROVIDERS):
+            return {"deadline": self._deadline, "before_send": self._check}
+        self._check()
+        return {"deadline": self._deadline}
 
     def __call__(self, messages: List[Dict[str, str]]) -> str:
-        return self._runner(messages, deadline=self._deadline)
+        return self._runner(messages, **self._options())
 
     def generate(self, *args: Any, **kwargs: Any) -> str:
-        return self._runner.generate(*args, deadline=self._deadline, **kwargs)
+        return self._runner.generate(*args, **self._options(), **kwargs)
+
+
+def authorized_chat(req: CoachChatRequest, authorization: Authorization = None) -> tuple[CoachChatRequest, int]:
+    key = require_user(req.user_id, authorization)
+    with active_user(key):
+        grant = require_consent(key, "coach")
+    return req, grant
 
 
 @router.post("/v1/coach/chat", response_model=CoachChatResponse, response_model_exclude_none=True)
 def coach_chat(
-    req: CoachChatRequest, runner: Optional[Any] = Depends(get_runner)
+    authorized: tuple[CoachChatRequest, int] = Depends(authorized_chat), runner: Optional[Any] = Depends(get_runner)
 ) -> CoachChatResponse:
+    req, grant = authorized
     deadline = time.monotonic() + TURN_DEADLINE_S
     key = user_key(req.user_id)
     timeout_rem = min(TURN_DEADLINE_S, max(0.0, deadline - time.monotonic()))
@@ -225,7 +251,7 @@ def coach_chat(
         )
         for t in kept
     ]
-    turn = TurnRunner(runner, deadline) if runner is not None else None
+    turn = TurnRunner(runner, deadline, key, grant) if runner is not None else None
     # R14: one key configures both, so the coach LLM never runs without the backup classifier.
     agent = AICoachAgent(
         llm_callable=turn,
@@ -233,7 +259,8 @@ def coach_chat(
     )
     # Member 3 -> Member 2 over the state bus (BE-11): Δc, its uncertainty and the latest
     # adaptation, read server side. The agent turns them into words; the client never sends them.
-    context = state_bus.coach_context(key) or {}
+    with active_user(key):
+        context = state_bus.coach_context(key) or {}
     resp = agent.handle_chat(
         ChatRequest(
             user_id=key,
@@ -257,9 +284,9 @@ def coach_chat(
         else:
             try:
                 chat_store.append_exchange(
-                    key, req.message, req.kind, resp.reply_text, source.value, lock_timeout=room
+                    key, req.message, req.kind, resp.reply_text, source.value, lock_timeout=room, grant=grant
                 )
-            except LockTimeout:
+            except OSError:
                 # The reply is still sent: a busy store must not cost the user their answer.
                 logger.warning("coach chat store busy; this exchange was not stored")
 
@@ -279,12 +306,10 @@ def coach_chat(
 
 
 @router.get("/v1/coach/collaboration-score", responses={503: {}})
-def collaboration_score(user_id: UserId) -> Dict[str, Any]:
-    key = user_key(user_id)
-    try:
+def collaboration_score(user_id: UserId, authorization: Authorization = None) -> Dict[str, Any]:
+    key = require_user(user_id, authorization)
+    with active_user(key):
         rows = chat_store.read_turns(key)
-    except LockTimeout:
-        raise HTTPException(status_code=503, detail="store busy", headers={"Retry-After": "1"})
     typed = [
         r["text"]
         for r in rows

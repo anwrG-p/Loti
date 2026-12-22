@@ -9,9 +9,8 @@ import time
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from backend.tests.auth_helpers import authenticated_client, enroll
 
-from app.main import app
 from dynamic_cache import api, cache_dispatcher
 from dynamic_cache.generators import DIMENSION_OF, SCHEMA_TYPES, validate_payload
 
@@ -25,7 +24,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("TELEMETRY_DIR", str(tmp_path / "telemetry"))
     d = api.make_dispatcher(registry_dir=lambda: tmp_path / "registry", background=False)
     previous = api.set_dispatcher(d)
-    yield TestClient(app)
+    yield authenticated_client(monkeypatch, purposes=())
     api.set_dispatcher(previous)
     d.close()
 
@@ -71,7 +70,8 @@ def test_the_port_matches_task_source_ts():
 
 
 @pytest.mark.parametrize("suffix", ["", "&inks=cvd_safe"])
-def test_the_frontends_exact_request_gets_a_valid_task(client, suffix):
+def test_the_frontends_exact_request_gets_a_valid_task(client, suffix, monkeypatch):
+    client = authenticated_client(monkeypatch, UUID, purposes=())
     r = client.get(f"{URL}?user_id={UUID}{suffix}")
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/json"
@@ -80,7 +80,8 @@ def test_the_frontends_exact_request_gets_a_valid_task(client, suffix):
     assert set(t) == {"task_id", "dimension", "schema_type", "params", "surface_seed"}  # TaskPayload
 
 
-def test_the_frontends_cvd_request_gets_black_ink_stroop(client):
+def test_the_frontends_cvd_request_gets_black_ink_stroop(client, monkeypatch):
+    client = authenticated_client(monkeypatch, UUID, purposes=())
     # what taskSource.ts sends with the setting on, until the battery reaches Stroop
     for _ in range(len(SCHEMA_TYPES)):
         t = client.get(f"{URL}?user_id={UUID}&inks=cvd_safe").json()
@@ -122,8 +123,8 @@ def test_dimension_filter(client):
 # --- Stroop inks: the colour-blind-safe preset ------------------------------------------------------
 
 
-def _stroop(client, user, **params):
-    r = client.get(URL, params={"user_id": user, "schema_type": "stroop", **params})
+def _stroop(client, user, headers=None, **params):
+    r = client.get(URL, headers=headers, params={"user_id": user, "schema_type": "stroop", **params})
     assert r.status_code == 200
     return r.json()
 
@@ -132,8 +133,8 @@ def test_inks_cvd_safe_serves_the_colour_blind_safe_stroop(client):
     t = _stroop(client, "u1", inks="cvd_safe")
     assert validate_payload(t) == []
     assert set(t["params"]["colors"]) == {"blue", "yellow", "red", "black"}
-    assert set(_stroop(client, "u2")["params"]["colors"]) == {"red", "green", "blue", "yellow"}  # default
-    assert set(_stroop(client, "u3", inks="classic")["params"]["colors"]) == {"red", "green", "blue", "yellow"}
+    assert set(_stroop(client, *enroll(client))["params"]["colors"]) == {"red", "green", "blue", "yellow"}  # default
+    assert set(_stroop(client, *enroll(client), inks="classic")["params"]["colors"]) == {"red", "green", "blue", "yellow"}
 
 
 @pytest.mark.parametrize("inks", ["pastel", "CVD_SAFE", "", "black"])
@@ -146,8 +147,8 @@ def test_inks_never_mix_in_the_pools(client):
     d = api.get_dispatcher()
     d.warm(schema_types=("stroop",), at=0.5, inks=cache_dispatcher.INKS)  # stocked pools to draw from
     for k in range(6):
-        assert "black" in _stroop(client, f"c{k}", inks="cvd_safe")["params"]["colors"]
-        assert "black" not in _stroop(client, f"k{k}")["params"]["colors"]
+        assert "black" in _stroop(client, *enroll(client), inks="cvd_safe")["params"]["colors"]
+        assert "black" not in _stroop(client, *enroll(client))["params"]["colors"]
     stroop_pools = {key for key in d._pools if key[1] == "stroop"}
     assert {key[3] for key in stroop_pools} == {"classic", "cvd_safe"}
     assert sum(len(d._pools[key]) for key in stroop_pools) >= 2 * (cache_dispatcher.POOL_SIZE - 6)
@@ -155,9 +156,10 @@ def test_inks_never_mix_in_the_pools(client):
         for entry in d._pools[key]:
             assert ("black" in json.loads(entry.body)["params"]["colors"]) == (key[3] == "cvd_safe")
     # Idempotency is per preset: the same session and seq with the other inks is another task.
-    a = _stroop(client, "u9", session_id="s1", seq=0, inks="cvd_safe")
-    assert _stroop(client, "u9", session_id="s1", seq=0, inks="cvd_safe") == a
-    b = _stroop(client, "u9", session_id="s1", seq=0)
+    replay = enroll(client)
+    a = _stroop(client, *replay, session_id="s1", seq=0, inks="cvd_safe")
+    assert _stroop(client, *replay, session_id="s1", seq=0, inks="cvd_safe") == a
+    b = _stroop(client, *replay, session_id="s1", seq=0)
     assert b["task_id"] != a["task_id"] and "black" not in b["params"]["colors"]
 
 
@@ -200,24 +202,26 @@ def test_no_fresh_task_is_503(client, monkeypatch):
     assert r.status_code == 503 and r.headers["retry-after"] == "1"
 
 
-def test_delete_clears_the_registry(client, tmp_path):
-    client.get(URL, params={"user_id": "u1", "session_id": "s1"})
-    client.get(URL, params={"user_id": "u2", "session_id": "s1"})
+def test_delete_clears_the_registry(client, tmp_path, monkeypatch):
+    other = authenticated_client(monkeypatch, "u2", purposes=())
+    assert client.get(URL, params={"user_id": "u1", "session_id": "s1"}).status_code == 200
+    assert other.get(URL, params={"user_id": "u2", "session_id": "s1"}).status_code == 200
     api.get_dispatcher().flush()
     reg = tmp_path / "registry"
     assert (reg / "u1.json").exists() and (reg / "u2.json").exists()
 
     r = client.delete("/v1/user/telemetry", params={"user_id": "U1"})
-    assert r.status_code == 200 and r.json() == {"deleted_events": 0, "deleted_chat_turns": 0, "deleted_files": 1}
+    assert r.status_code == 200 and r.json() == {"deleted_events": 0, "deleted_chat_turns": 0, "deleted_files": 2}
     assert not (reg / "u1.json").exists()
     assert (reg / "u2.json").exists()  # other users untouched
     assert api.get_dispatcher().export("u1") is None  # memory too, not only the file
-    assert client.delete("/v1/user/telemetry", params={"user_id": "u1"}).json()["deleted_files"] == 0
+    assert client.delete("/v1/user/telemetry", params={"user_id": "u1"}).status_code == 401
+    assert "u1" not in api.limiter._hits
 
 
 def test_export_includes_the_registry(client):
     assert client.get("/v1/user/export", params={"user_id": "u1"}).status_code == 404
-    client.get(URL, params={"user_id": "u1", "session_id": "s1"})
+    assert client.get(URL, params={"user_id": "u1", "session_id": "s1"}).status_code == 200
     r = client.get("/v1/user/export", params={"user_id": "u1"})
     assert r.status_code == 200
     rows = [json.loads(line) for line in r.text.splitlines()]
@@ -239,6 +243,9 @@ def test_export_puts_the_registry_after_the_events(client):
         "hesitation_jitter": 1.0,
         "client_ts": "2026-10-31T12:00:00Z",
     }
+    assert client.post("/v1/user/consent", json={
+        "user_id": "u1", "purpose": "telemetry", "granted": True, "age_band": "18_plus", "policy_version": "v1",
+    }).status_code == 200
     assert client.post("/v1/telemetry/event", json=event).status_code == 202
     client.get(URL, params={"user_id": "u1"})
     rows = [json.loads(line) for line in client.get("/v1/user/export", params={"user_id": "u1"}).text.splitlines()]
@@ -250,7 +257,7 @@ def test_export_puts_the_registry_after_the_events(client):
 def test_openapi_documents_the_payload(client):
     op = client.get("/openapi.json").json()["paths"][URL]["get"]
     assert "TaskPayload" in json.dumps(op["responses"]["200"])
-    assert {p["name"] for p in op["parameters"]} == {"user_id", "schema_type", "dimension", "session_id", "seq", "inks"}
+    assert {p["name"] for p in op["parameters"]} == {"user_id", "schema_type", "dimension", "session_id", "seq", "inks", "authorization"}
     inks = next(p for p in op["parameters"] if p["name"] == "inks")
     assert inks["schema"]["enum"] == list(cache_dispatcher.INKS)
     assert [p["name"] for p in op["parameters"] if p["required"]] == ["user_id"]
@@ -259,38 +266,33 @@ def test_openapi_documents_the_payload(client):
 # --- privacy: scoped hooks, the real registry, failures -------------------------------------------
 
 
-def test_a_pre_existing_registry_file_outside_tmp_is_never_touched(client):
-    """The production registry (data/processed/task_registry) is out of every test's reach."""
+def test_a_pre_existing_registry_file_outside_tmp_is_never_touched(client, tmp_path, monkeypatch):
+    """Simulate the default repo folder outside the served registry."""
     from app.privacy.telemetry_store import delete_user, export_user
-    from dynamic_cache import cache_dispatcher
 
-    real = Path(cache_dispatcher.__file__).resolve().parents[1] / "data" / "processed" / "task_registry"
-    created = [p for p in (real.parent, real) if not p.exists()]  # removed again, innermost first
-    probe = real / "never-touch-probe.json"
-    if probe.exists():  # a real user's registry under this id: never write over it
-        pytest.skip("a real registry file uses the probe id")
-    real.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cache_dispatcher, "__file__", str(tmp_path / "dynamic_cache" / "cache_dispatcher.py"))
+    with monkeypatch.context() as patch:
+        patch.delenv("TASK_REGISTRY_DIR")
+        default = cache_dispatcher.default_registry_dir()
+    assert default == tmp_path / "data" / "processed" / "task_registry"
+    default.mkdir(parents=True)
+    probe = default / "u1.json"
     probe.write_text('{"v": 1, "probe": true}')
     stamp = probe.stat().st_mtime_ns
-    try:
-        q = {"user_id": "never-touch-probe"}
-        assert client.get(URL, params=q).status_code == 200
-        client.get("/v1/user/export", params=q)
-        client.delete("/v1/user/telemetry", params=q)
-        delete_user("never-touch-probe")
-        export_user("never-touch-probe")
-        api.get_dispatcher().flush()
-        assert probe.read_text() == '{"v": 1, "probe": true}' and probe.stat().st_mtime_ns == stamp
-    finally:
-        probe.unlink()
-        for p in reversed(created):
-            p.rmdir()
+    q = {"user_id": "u1"}
+    assert client.get(URL, params=q).status_code == 200
+    assert client.get("/v1/user/export", params=q).status_code == 200
+    assert client.delete("/v1/user/telemetry", params=q).status_code == 200
+    delete_user("u1")
+    export_user("u1")
+    api.get_dispatcher().flush()
+    assert probe.read_text() == '{"v": 1, "probe": true}' and probe.stat().st_mtime_ns == stamp
 
 
 def test_store_hooks_keep_to_an_explicit_directory(client, tmp_path):
     from app.privacy.telemetry_store import delete_user, export_user
 
-    client.get(URL, params={"user_id": "u1", "session_id": "s1"})
+    assert client.get(URL, params={"user_id": "u1", "session_id": "s1"}).status_code == 200
     api.get_dispatcher().flush()
     served = tmp_path / "registry" / "u1.json"
     before = served.read_bytes()
@@ -311,7 +313,7 @@ def test_a_failing_store_makes_delete_503_and_still_runs_the_others(client, tmp_
     telemetry_store.register_user_store("broken", lambda key, d: 1 / 0, lambda key, d: None)
     telemetry_store.register_user_store("after", lambda key, d: ran.append(key) or 0, lambda key, d: None)
     try:
-        client.get(URL, params={"user_id": "u1", "session_id": "s1"})
+        assert client.get(URL, params={"user_id": "u1", "session_id": "s1"}).status_code == 200
         api.get_dispatcher().flush()
         r = client.delete("/v1/user/telemetry", params={"user_id": "u1"})
         assert r.status_code == 503 and r.headers["retry-after"] == "1"
@@ -351,7 +353,8 @@ def test_too_many_calls_for_one_id_are_429(client, monkeypatch):
         assert client.get(URL, params={"user_id": "u1"}).status_code == 200
     r = client.get(URL, params={"user_id": "U1"})  # the same id in another case
     assert r.status_code == 429 and 0 < int(r.headers["retry-after"]) <= 3600
-    assert client.get(URL, params={"user_id": "u2"}).status_code == 200  # per id
+    other = authenticated_client(monkeypatch, "u2", purposes=())
+    assert other.get(URL, params={"user_id": "u2"}).status_code == 200  # per id
     now[0] += 3600
     assert client.get(URL, params={"user_id": "u1"}).status_code == 200  # next window
 
@@ -378,18 +381,18 @@ def test_default_limits():
 
 def test_lifespan_starts_and_stops_the_dispatcher(client):
     d = api.get_dispatcher()
-    with TestClient(app) as c:
+    with client as c:
         assert c.get(URL, params={"user_id": "u1"}).status_code == 200
     assert d._closed and api._dispatcher is None
 
 
-def test_lifespan_runs_a_real_worker_process_and_stops_it(tmp_path):
+def test_lifespan_runs_a_real_worker_process_and_stops_it(tmp_path, monkeypatch):
     """Startup spawns the worker (without blocking boot), requests are served while it refills,
     and shutdown stops it and writes the registry."""
     d = api.make_dispatcher(registry_dir=lambda: tmp_path / "live", background=True)
     previous = api.set_dispatcher(d)
     try:
-        with TestClient(app) as c:
+        with authenticated_client(monkeypatch, purposes=()) as c:
             procs = list(d._workers._processes.values())  # spawned by the startup hook
             assert len(procs) == cache_dispatcher.WORKERS
             pid = d._workers.submit(cache_dispatcher.worker_pid).result(timeout=60)
@@ -410,7 +413,7 @@ def test_lifespan_runs_a_real_worker_process_and_stops_it(tmp_path):
         d.close()
 
 
-def test_a_worker_that_cannot_start_leaves_the_server_serving_inline(tmp_path, caplog):
+def test_a_worker_that_cannot_start_leaves_the_server_serving_inline(tmp_path, caplog, monkeypatch):
     class NoSpawn:
         def submit(self, *a, **k):
             raise OSError("no processes for you")
@@ -422,7 +425,7 @@ def test_a_worker_that_cannot_start_leaves_the_server_serving_inline(tmp_path, c
     real_pool, d._workers = d._workers, NoSpawn()
     previous = api.set_dispatcher(d)
     try:
-        with TestClient(app) as c:  # boots despite the failed spawn
+        with authenticated_client(monkeypatch, purposes=()) as c:  # boots despite the failed spawn
             assert c.get(URL, params={"user_id": "u1"}).status_code == 200
             assert d._workers is None  # inline from now on
         assert "task worker process unavailable (OSError)" in caplog.text

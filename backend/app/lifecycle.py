@@ -17,13 +17,28 @@ processes); app/main.py runs them from the app's lifespan, so modules never edit
 import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from threading import Event, Thread
 
 from starlette.concurrency import run_in_threadpool
+
+from .privacy import retention
 
 log = logging.getLogger(__name__)
 
 _startup: dict[str, Callable[[], None]] = {}
 _shutdown: dict[str, Callable[[], None]] = {}
+RETENTION_START_S = 5
+RETENTION_INTERVAL_S = 86_400
+
+
+def _retention_loop(stop: Event) -> None:
+    delay = RETENTION_START_S
+    while not stop.wait(delay):
+        try:
+            retention.sweep(retention.configured_days())
+        except Exception as exc:
+            log.warning("retention sweep failed (%s)", type(exc).__name__)
+        delay = RETENTION_INTERVAL_S
 
 
 class FatalStartupError(RuntimeError):
@@ -81,8 +96,18 @@ async def lifespan(app):
         for name in _running_names(failed, pending):
             _stop(name)
         raise
+    stop = Event()
+    try:
+        worker = Thread(target=_retention_loop, args=(stop,), name="retention", daemon=True)
+        worker.start()
+    except Exception as exc:
+        log.warning("retention startup failed (%s)", type(exc).__name__)
+        worker = None
     try:
         yield
     finally:
+        stop.set()
+        if worker is not None:
+            await run_in_threadpool(worker.join)
         for name in _running_names(failed, set()):
             await run_in_threadpool(_stop, name)

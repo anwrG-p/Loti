@@ -16,6 +16,7 @@ here: another server can import purge_expired.
 
 import argparse
 import json
+import logging
 import os
 import sys
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from .telemetry_store import LockTimeout, coach_dir, state_bus_dir, telemetry_di
 
 # GDPR Art 5(1)(e) storage limitation; the period README.md promises for raw telemetry.
 DEFAULT_DAYS = 30
+log = logging.getLogger(__name__)
 
 
 def configured_days() -> int:
@@ -85,22 +87,27 @@ def purge_expired(
         return report
     for path in sorted(directory.glob("*.jsonl")):
         # One file per lock hold, so ingest waits for one rewrite, not the whole sweep.
-        with telemetry_lock(directory, on_wait=on_wait):
-            if not path.is_file():  # deleted by the privacy route since the glob
-                continue
-            lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            kept, undated = _keep(lines, cutoff)
-            report["files"] += 1
-            report["kept"] += len(kept)
-            report["undated"] += undated
-            report["dropped"] += len(lines) - len(kept) - undated
-            if not kept:
-                path.unlink()
-                report["removed_files"] += 1
-            elif len(kept) < len(lines):
-                tmp = path.with_name(path.name + ".tmp")
-                tmp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
-                os.replace(tmp, path)
+        try:
+            with telemetry_lock(directory, on_wait=on_wait):
+                if not path.is_file():  # deleted by the privacy route since the glob
+                    continue
+                lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+                kept, undated = _keep(lines, cutoff)
+                report["files"] += 1
+                report["kept"] += len(kept)
+                report["undated"] += undated
+                report["dropped"] += len(lines) - len(kept) - undated
+                if not kept:
+                    path.unlink()
+                    report["removed_files"] += 1
+                elif len(kept) < len(lines):
+                    tmp = path.with_name(path.name + ".tmp")
+                    tmp.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+                    os.replace(tmp, path)
+        except LockTimeout:
+            raise
+        except (OSError, UnicodeError, RecursionError) as exc:
+            log.warning("retention skipped one file (%s)", type(exc).__name__)
     return report
 
 
@@ -115,6 +122,31 @@ def _say_waiting() -> None:
     print("retention: waiting for the telemetry lock", file=sys.stderr, flush=True)
 
 
+def sweep(days: int, on_wait: Callable[[], None] | None = None) -> dict:
+    from dynamic_cache.cache_dispatcher import default_registry_dir, purge_idle
+
+    report = {}
+    failures = []
+    for name, purge, directory in (
+        ("telemetry", purge_expired, telemetry_dir()),
+        ("coach", purge_expired, coach_dir()),
+        ("registries_removed", purge_idle, default_registry_dir()),
+        ("state_bus_removed", purge_idle, state_bus_dir()),
+    ):
+        try:
+            if purge is purge_idle:
+                report[name] = purge(directory, days)
+            elif name == "coach":
+                report[name] = purge(directory, days, on_wait=on_wait)
+            else:
+                report.update(purge(directory, days, on_wait=on_wait))
+        except OSError:
+            failures.append(name)
+    if failures:
+        raise OSError("retention unavailable for " + ", ".join(failures))
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m backend.app.privacy.retention", description=__doc__
@@ -127,21 +159,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"retention: {e}", file=sys.stderr)
         return 2
     try:
-        telemetry = purge_expired(telemetry_dir(), days, on_wait=_say_waiting)
-        # The coach chat history follows the same period (the retention hook for ai_coach/chat_store).
-        coach = purge_expired(coach_dir(), days, on_wait=_say_waiting)
-        report = {**telemetry, "coach": coach}
-    except LockTimeout as e:
+        report = sweep(days, on_wait=_say_waiting)
+    except OSError as e:
         print(f"retention: {e}; run again later", file=sys.stderr)
         return 1
-    # The task registry (BE-04) under the same period: files idle longer than that go.
-    # Imported here so the store and this module still load without the task package.
-    from dynamic_cache.cache_dispatcher import default_registry_dir, purge_idle
-
-    report["registries_removed"] = purge_idle(default_registry_dir(), days)
-    # The state bus (BE-11): per-user cluster state, rewritten whenever new telemetry is read, so a
-    # file idle that long belongs to a user whose telemetry has expired too.
-    report["state_bus_removed"] = purge_idle(state_bus_dir(), days)
     print(json.dumps(report))
     return 0
 

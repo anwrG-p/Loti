@@ -29,7 +29,7 @@ import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -116,10 +116,11 @@ class GeminiRunner:
 
     # -- the agent's llm_callable ---------------------------------------------------------------
 
-    def __call__(self, messages: List[Dict[str, str]], deadline: Optional[float] = None) -> str:
+    def __call__(self, messages: List[Dict[str, str]], deadline: Optional[float] = None, *,
+                 before_send: Optional[Callable[[], None]] = None) -> str:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         turns = [m for m in messages if m["role"] != "system"]
-        return self.generate(system, to_contents(turns), deadline=deadline)
+        return self.generate(system, to_contents(turns), deadline=deadline, before_send=before_send)
 
     # -- the call ---------------------------------------------------------------------------------
 
@@ -133,6 +134,7 @@ class GeminiRunner:
         temperature: float = 0.4,
         deadline: Optional[float] = None,
         max_output_tokens: int = MAX_OUTPUT_TOKENS,
+        before_send: Optional[Callable[[], None]] = None,
     ) -> str:
         """One generateContent call; returns the reply text. Raises GeminiError / GeminiBlocked.
 
@@ -169,7 +171,7 @@ class GeminiRunner:
             raise GeminiError("busy")  # the queue is full: fail closed now, never wait in line
         future = None
         try:
-            future = _POOL.submit(self._post, body, end)
+            future = _POOL.submit(self._post, body, end, before_send)
         except Exception:  # noqa: BLE001 - e.g. the pool is shut down
             _SLOTS.release()  # give the slot back, or the queue shrinks for good
         if future is None:  # raised outside the except: nothing chained
@@ -203,8 +205,10 @@ class GeminiRunner:
             raise GeminiError(failure)
         return reply_text(data)
 
-    def _post(self, body: Dict[str, Any], end: float) -> httpx.Response:
+    def _post(self, body: Dict[str, Any], end: float, before_send) -> httpx.Response:
         """Runs on a worker. A call that waited in the queue past its end is never sent."""
+        if before_send:
+            before_send()
         left = end - time.monotonic()
         if left <= 0:
             raise GeminiError("deadline exceeded")
@@ -240,12 +244,12 @@ def reply_text(data: Any) -> str:
     if not candidates or not isinstance(candidates[0], dict):
         raise GeminiError("no candidates")
     cand = candidates[0]
+    if cand.get("finishReason") in _BLOCKED_FINISH:
+        raise GeminiBlocked("reply blocked")
     parts = (cand.get("content") or {}).get("parts") or []
     text = "".join(
         p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
     ).strip()
     if not text:
-        if cand.get("finishReason") in _BLOCKED_FINISH:
-            raise GeminiBlocked("reply blocked")
         raise GeminiError("empty reply")
     return text

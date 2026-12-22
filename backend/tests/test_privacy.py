@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from app.privacy import telemetry_store
+from app.privacy import consent_store, telemetry_store
+from backend.tests.auth_helpers import authenticated_client
 from app.privacy.telemetry_store import append_events, delete_user, export_user, telemetry_lock
 
 URL = "/v1/telemetry/event"
@@ -35,30 +36,30 @@ def test_delete_removes_events_and_state_files(client, tmp_path):
     (tmp_path / "u10.jsonl").write_text("{}\n")  # another user sharing the prefix
     r = client.delete(DELETE, params={"user_id": "u1"})
     assert r.status_code == 200
-    assert r.json() == {"deleted_events": 3, "deleted_chat_turns": 0, "deleted_files": 2}
+    assert r.json() == {"deleted_events": 3, "deleted_chat_turns": 0, "deleted_files": 4}
     assert not (tmp_path / "u1.jsonl").exists()
     assert not (tmp_path / "u1.profile.json").exists()
     assert (tmp_path / "u10.jsonl").exists()
 
 
-def test_delete_is_idempotent_and_honest(client, tmp_path):
+def test_successful_delete_invalidates_credentials(client):
     ingest(client, 2)
-    client.delete(DELETE, params={"user_id": "u1"})
     r = client.delete(DELETE, params={"user_id": "u1"})
-    assert r.status_code == 200 and r.json() == {"deleted_events": 0, "deleted_chat_turns": 0, "deleted_files": 0}
+    assert r.status_code == 200 and r.json()["deleted_events"] == 2
+    assert not consent_store.credential_path("u1").exists()
+    assert client.delete(DELETE, params={"user_id": "u1"}).status_code == 401
 
 
-def test_delete_unknown_user_claims_nothing(client, tmp_path):
+def test_delete_unknown_user_claims_nothing(client):
     r = client.delete(DELETE, params={"user_id": "nobody"})
-    assert r.json() == {"deleted_events": 0, "deleted_chat_turns": 0, "deleted_files": 0}
+    assert r.status_code == 401 and r.json() == {"detail": "invalid credentials"}
 
 
-def test_delete_then_ingest_starts_fresh(client, tmp_path):
+def test_delete_then_ingest_cannot_restore_data(client, tmp_path):
     ingest(client, 3)
-    client.delete(DELETE, params={"user_id": "u1"})
-    ingest(client, 1, session_id="s2")
-    lines = (tmp_path / "u1.jsonl").read_text().splitlines()
-    assert len(lines) == 1 and json.loads(lines[0])["session_id"] == "s2"
+    assert client.delete(DELETE, params={"user_id": "u1"}).status_code == 200
+    assert client.post(URL, json={**EVENT, "session_id": "s2"}).status_code == 401
+    assert not (tmp_path / "u1.jsonl").exists()
 
 
 @pytest.mark.parametrize("bad", ["../x", "u1.jsonl", "a/b", "", "x" * 65, "u 1"])
@@ -75,20 +76,23 @@ def test_missing_id_rejected(client, method, url):
     assert getattr(client, method)(url).status_code == 422
 
 
-def test_export_streams_the_users_jsonl(client, tmp_path):
+def test_export_streams_the_users_jsonl(client, tmp_path, monkeypatch):
     ingest(client, 2)
-    ingest(client, 1, user_id="other")
+    ingest(authenticated_client(monkeypatch, "other"), 1, user_id="other")
     r = client.get(EXPORT, params={"user_id": "u1"})
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("application/x-ndjson")
     assert "u1-my-data.jsonl" in r.headers["content-disposition"]
-    assert r.content == (tmp_path / "u1.jsonl").read_bytes()
+    ledger = (telemetry_store.consent_dir() / "u1.jsonl").read_bytes()
+    assert r.content == (tmp_path / "u1.jsonl").read_bytes() + ledger
     rows = [json.loads(line) for line in r.text.splitlines()]
-    assert [row["trial_index"] for row in rows] == [0, 1]
+    assert [row["trial_index"] for row in rows[:2]] == [0, 1]
+    assert [row["purpose"] for row in rows[2:]] == ["telemetry", "coach"]
     assert {row["user_id"] for row in rows} == {"u1"}
 
 
-def test_export_with_no_data_is_404(client):
+def test_export_with_no_data_is_404(monkeypatch):
+    client = authenticated_client(monkeypatch, "nobody", purposes=())
     assert client.get(EXPORT, params={"user_id": "nobody"}).status_code == 404
 
 
@@ -120,10 +124,10 @@ def test_delete_and_export_ignore_the_case_of_the_id(client, tmp_path, asked):
     ingest(client, 2, user_id="U1")
     ingest(client, 1, user_id="u1")
     r = client.get(EXPORT, params={"user_id": asked})
-    assert r.status_code == 200 and len(r.text.splitlines()) == 3
+    assert r.status_code == 200 and len(r.text.splitlines()) == 5
     assert "u1-my-data.jsonl" in r.headers["content-disposition"]
     r = client.delete(DELETE, params={"user_id": asked})
-    assert r.json() == {"deleted_events": 3, "deleted_chat_turns": 0, "deleted_files": 1}
+    assert r.json() == {"deleted_events": 3, "deleted_chat_turns": 0, "deleted_files": 3}
     assert sorted(p.name for p in tmp_path.iterdir()) == [".lock"]
 
 

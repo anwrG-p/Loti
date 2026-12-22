@@ -59,6 +59,7 @@ import numpy as np
 from app.privacy.retention import configured_days
 from app.privacy.telemetry_store import (
     LockTimeout,
+    is_tombstoned,
     register_user_store,
     state_bus_dir,
     telemetry_dir,
@@ -68,7 +69,7 @@ from app.privacy.telemetry_store import (
 from brain_twin_jepa import profile
 from brain_twin_jepa.profile import PILLARS, SessionSummary
 from brain_twin_jepa.telemetry_io import Session, read_sessions
-from dynamic_cache.cache_dispatcher import scored, stored_doc
+from dynamic_cache.cache_dispatcher import FILE_LOCK, scored, stored_doc
 
 log = logging.getLogger(__name__)
 
@@ -196,11 +197,14 @@ def load(user_id: str) -> UserState | None:
 
 
 def _save(key: str, st: UserState) -> None:
-    path = _path(key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(asdict(st), allow_nan=False), encoding="utf-8")
-    os.replace(tmp, path)
+    with _lock(key), FILE_LOCK:
+        if is_tombstoned(key):
+            return
+        path = _path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(asdict(st), allow_nan=False), encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def _remove(key: str, directory: Path | None = None) -> int:
@@ -219,7 +223,7 @@ def _remove(key: str, directory: Path | None = None) -> int:
 def _delete(key: str, directory: Path | None) -> int:
     if directory is not None:
         return _remove(key, directory)
-    with _lock(key):
+    with _lock(key), FILE_LOCK:
         return _remove(key)
 
 

@@ -3,6 +3,7 @@
 Run from the repo root: uvicorn app.main:app --app-dir backend --reload
 """
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -48,14 +49,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Users are anonymous (R13): no cookies or auth headers, so no credentials. That also keeps a
-# "*" origin valid, which credentials would forbid.
+# Uvicorn's standard access log includes query strings, which can contain user ids.
+logging.getLogger("uvicorn.access").disabled = True
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins(),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After", "Content-Disposition", "WWW-Authenticate"],
 )
 
 # Every module owns one router; new routes go in the module, never here. The v1_interop stand-ins

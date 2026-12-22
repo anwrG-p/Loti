@@ -25,7 +25,7 @@ import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -127,7 +127,8 @@ class OpenRouterRunner:
     def close(self) -> None:
         self._client.close()
 
-    def __call__(self, messages: List[Dict[str, str]], deadline: Optional[float] = None) -> str:
+    def __call__(self, messages: List[Dict[str, str]], deadline: Optional[float] = None, *,
+                 before_send: Optional[Callable[[], None]] = None) -> str:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         turns = [m for m in messages if m["role"] != "system"]
         # Convert simple turns to contents format
@@ -135,7 +136,7 @@ class OpenRouterRunner:
             {"role": "assistant" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
             for m in turns
         ]
-        return self.generate(system, contents, deadline=deadline)
+        return self.generate(system, contents, deadline=deadline, before_send=before_send)
 
     def generate(
         self,
@@ -147,6 +148,7 @@ class OpenRouterRunner:
         temperature: float = 0.4,
         deadline: Optional[float] = None,
         max_output_tokens: int = MAX_OUTPUT_TOKENS,
+        before_send: Optional[Callable[[], None]] = None,
     ) -> str:
         """One chat/completions call; returns reply text. Raises OpenRouterError / OpenRouterBlocked."""
         now = time.monotonic()
@@ -182,7 +184,7 @@ class OpenRouterRunner:
 
         future = None
         try:
-            future = _POOL.submit(self._post, body, end)
+            future = _POOL.submit(self._post, body, end, before_send)
         except Exception:  # noqa: BLE001
             _SLOTS.release()
         if future is None:
@@ -205,7 +207,7 @@ class OpenRouterRunner:
             raise OpenRouterError(failure or "no response")
         if deadline is not None and time.monotonic() > deadline:
             raise OpenRouterError("deadline exceeded")
-        if response.status_code != 200:
+        if response.status_code not in (200, 403):
             raise OpenRouterError(f"HTTP {response.status_code}")
 
         data: Any = None
@@ -214,14 +216,20 @@ class OpenRouterRunner:
         except ValueError:
             failure = "response is not JSON"
         if failure is not None:
+            if response.status_code == 403:
+                raise OpenRouterError("HTTP 403")
             raise OpenRouterError(failure)
 
+        if response.status_code == 403 and not (isinstance(data, dict) and data.get("error")):
+            raise OpenRouterError("HTTP 403")
         text = reply_text(data)
         if json_schema is not None:
             text = strip_markdown_fences(text)
         return text
 
-    def _post(self, body: Dict[str, Any], end: float) -> httpx.Response:
+    def _post(self, body: Dict[str, Any], end: float, before_send) -> httpx.Response:
+        if before_send:
+            before_send()
         left = end - time.monotonic()
         if left <= 0:
             raise OpenRouterError("deadline exceeded")
@@ -239,16 +247,24 @@ class OpenRouterRunner:
         )
 
 
+def _provider_error(error: Any) -> None:
+    metadata = error.get("metadata") if isinstance(error, dict) else None
+    if isinstance(metadata, dict) and (
+        metadata.get("error_type") in ("refusal", "content_policy_violation") or metadata.get("reasons")
+    ):
+        raise OpenRouterBlocked("reply blocked")
+    raise OpenRouterError("provider error")
+
+
 def reply_text(data: Any) -> str:
     """Extract message content from OpenRouter chat completion response."""
     if not isinstance(data, dict):
         raise OpenRouterError("unexpected response shape")
-    if "error" in data and isinstance(data["error"], dict):
-        code = data["error"].get("code") or data["error"].get("message") or "error"
-        raise OpenRouterError(f"provider error: {code}")
+    if data.get("error") is not None:
+        _provider_error(data["error"])
 
     choices = data.get("choices") or []
-    if not choices or not isinstance(choices[0], dict):
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise OpenRouterError("no candidates")
 
     choice = choices[0]
@@ -256,8 +272,16 @@ def reply_text(data: Any) -> str:
     if finish in ("content_filter", "safety"):
         raise OpenRouterBlocked("reply blocked")
 
+    if finish == "error" or choice.get("error") is not None:
+        _provider_error(choice.get("error"))
+
     msg = choice.get("message") or {}
-    text = (msg.get("content") or "").strip()
+    if not isinstance(msg, dict):
+        raise OpenRouterError("unexpected message shape")
+    if msg.get("refusal"):
+        raise OpenRouterBlocked("reply blocked")
+    content = msg.get("content")
+    text = content.strip() if isinstance(content, str) else ""
     if not text:
         raise OpenRouterError("empty reply")
     return text

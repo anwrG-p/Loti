@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from backend.tests.auth_helpers import authenticated_client
 
 from ai_coach import api as coach_api
 from ai_coach.collaboration_scorer import MIN_TYPED_TURNS
@@ -200,9 +200,10 @@ def test_a_busy_store_bounds_the_read_and_drops_unverifiable_turns(client, with_
     assert [m["content"] for m in runner.llm_calls[-1][1:]] == ["go"]  # unverifiable now: dropped
 
 
-def test_a_stored_reply_of_another_user_is_not_verified(client, with_runner):
+def test_a_stored_reply_of_another_user_is_not_verified(client, with_runner, monkeypatch):
     runner = with_runner(FakeRunner(reply="A reply for someone else."))
-    client.post(CHAT, json={**body("hello"), "user_id": "other"})
+    other = authenticated_client(monkeypatch, "other")
+    assert other.post(CHAT, json={**body("hello"), "user_id": "other"}).status_code == 200
     runner.reply = "Nice rhythm today."
     client.post(CHAT, json=body("go", transcript=[{"from": "loti", "text": "A reply for someone else."}]))
     assert [m["content"] for m in runner.llm_calls[-1][1:]] == ["go"]
@@ -261,21 +262,24 @@ def test_chat_history_is_exported_and_deleted(client, tmp_path):
     assert rows[0]["session_id"] == "s1"  # telemetry first
     assert [(row["record"], row["from"]) for row in rows[1:3]] == [("coach_turn", "you"), ("coach_turn", "loti")]
     assert rows[1]["text"] == SECRET
-    assert [row["record"] for row in rows[3:]] == ["state_bus"]  # the coach read the bus (BE-11)
+    assert [row["record"] for row in rows[3:]] == ["consent", "consent", "state_bus"]  # the coach read the bus (BE-11)
 
     r = client.delete("/v1/user/telemetry", params={"user_id": "u1"})
-    assert r.json() == {"deleted_events": 1, "deleted_chat_turns": 2, "deleted_files": 3}
+    assert r.json() == {"deleted_events": 1, "deleted_chat_turns": 2, "deleted_files": 5}
     assert stored() == []
-    assert client.get("/v1/user/export", params={"user_id": "u1"}).status_code == 404
+    assert client.get("/v1/user/export", params={"user_id": "u1"}).status_code == 401
 
 
 def test_export_with_only_chat_history(client):
     client.post(CHAT, json=body())
     r = client.get("/v1/user/export", params={"user_id": "u1"})
-    assert r.status_code == 200 and len(r.text.splitlines()) == 2
+    assert r.status_code == 200
+    assert [json.loads(line)["record"] for line in r.text.splitlines()] == [
+        "coach_turn", "coach_turn", "consent", "consent",
+    ]
 
 
-def test_retention_drops_old_chat_turns(tmp_path, monkeypatch, capsys):
+def test_retention_drops_old_chat_turns(client, tmp_path, monkeypatch, capsys):
     from datetime import datetime, timedelta, timezone
 
     from ai_coach import chat_store
@@ -563,7 +567,7 @@ def test_the_key_never_reaches_a_response_or_a_log(client, monkeypatch, caplog):
     monkeypatch.setattr(coach_api, "_runner", None)
 
 
-def test_without_a_key_no_runner_is_built(monkeypatch):
+def test_without_a_key_no_runner_is_built(client, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     assert coach_api.get_runner() is None
-    assert TestClient(app).post(CHAT, json=body()).json()["reply_source"] == "offline"
+    assert client.post(CHAT, json=body()).json()["reply_source"] == "offline"

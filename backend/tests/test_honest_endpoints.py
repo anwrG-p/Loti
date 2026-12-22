@@ -3,13 +3,15 @@
 import importlib
 import json
 
+from backend.tests.auth_helpers import OTHER, USER, authenticated_client
+
 import pytest
 from fastapi.testclient import TestClient
 
 REGION_NAMES = ["dlPFC", "ACC", "vlPFC", "Striatum", "Hippocampus", "Parieto", "cortical", "cortex"]
 
 EVENT = {
-    "user_id": "u_del",
+    "user_id": USER,
     "session_id": "s1",
     "task_id": "t1",
     "trial_index": 0,
@@ -66,25 +68,26 @@ def test_user_id_is_required_and_pattern_checked(client, method, path, kwargs, u
 def test_delete_removes_the_jsonl_and_counts_events(client, tmp_path):
     batch = [{**EVENT, "trial_index": i} for i in range(3)]
     assert client.post("/v1/telemetry/event", json=batch).json() == {"accepted": 3}
-    assert (tmp_path / "u_del.jsonl").exists()
+    assert (tmp_path / f"{USER}.jsonl").exists()
 
-    r = client.delete("/v1/user/telemetry", params={"user_id": "u_del"})
+    r = client.delete("/v1/user/telemetry", params={"user_id": USER})
     assert r.status_code == 200
-    assert r.json() == {"deleted_events": 3, "deleted_chat_turns": 0, "deleted_files": 1}
-    assert not (tmp_path / "u_del.jsonl").exists()
+    assert r.json() == {"deleted_events": 3, "deleted_chat_turns": 0, "deleted_files": 3}
+    assert not (tmp_path / f"{USER}.jsonl").exists()
 
 
-def test_delete_is_idempotent_and_reports_zero(client):
+def test_delete_rejects_unknown_user(client):
     r = client.delete("/v1/user/telemetry", params={"user_id": "nobody"})
-    assert r.status_code == 200
-    assert r.json() == {"deleted_events": 0, "deleted_chat_turns": 0, "deleted_files": 0}
+    assert r.status_code == 401
+    assert r.json() == {"detail": "invalid credentials"}
 
 
-def test_delete_leaves_other_users_alone(client, tmp_path):
-    client.post("/v1/telemetry/event", json={**EVENT, "user_id": "keep_me"})
-    client.post("/v1/telemetry/event", json=EVENT)
-    client.delete("/v1/user/telemetry", params={"user_id": "u_del"})
-    assert (tmp_path / "keep_me.jsonl").exists()
+def test_delete_leaves_other_users_alone(client, tmp_path, monkeypatch):
+    other = authenticated_client(monkeypatch, OTHER)
+    assert other.post("/v1/telemetry/event", json={**EVENT, "user_id": OTHER}).status_code == 202
+    assert client.post("/v1/telemetry/event", json=EVENT).status_code == 202
+    assert client.delete("/v1/user/telemetry", params={"user_id": USER}).status_code == 200
+    assert (tmp_path / f"{OTHER}.jsonl").exists()
 
 
 @pytest.mark.parametrize("bad", ["../x", "a.b", "", "x" * 65])
@@ -104,12 +107,12 @@ def test_profile_never_invents_numbers(client):
     # Stored events that no exercise scorer reads (task "t1" is no exercise) score no skill, so
     # the profile has nothing to show rather than a prior dressed up as a score (R15).
     setup = client.post(
-        "/v1/telemetry/event", json=[{**EVENT, "user_id": "prof", "trial_index": i} for i in range(20)]
+        "/v1/telemetry/event", json=[{**EVENT, "user_id": USER, "trial_index": i} for i in range(20)]
     )
     assert setup.status_code == 202
-    r = client.get("/v1/dashboard/profile", params={"user_id": "prof"})
+    r = client.get("/v1/dashboard/profile", params={"user_id": USER})
     assert r.status_code == 200
-    assert r.json() == {"user_id": "prof", "status": "not_enough_data", "sessions": 1, "min_sessions": 1}
+    assert r.json() == {"user_id": USER, "status": "not_enough_data", "sessions": 1, "min_sessions": 1}
 
 
 # --- health check -----------------------------------------------------------------------------
@@ -137,10 +140,16 @@ def test_api_routes_are_unmounted(client, method, path):
     assert getattr(client, method)(path).status_code == 404
 
 
-def test_no_route_payload_names_a_region(client):
-    assert_no_region_names(client.post("/v1/clustering/evaluate", json={"user_id": "u1"}).json())
-    assert_no_region_names(client.get("/v1/dashboard/profile", params={"user_id": "u1"}).json())
-    assert_no_region_names(client.get("/").json())
+def test_no_route_payload_names_a_region(client, monkeypatch):
+    from brain_twin_jepa import profile
+
+    monkeypatch.setattr(profile, "cluster_model", lambda: (object(), None))
+    evaluation = client.post("/v1/clustering/evaluate", json={"user_id": USER})
+    assert evaluation.status_code == 200 and evaluation.json()["status"] == "not_enough_data"
+    assert_no_region_names(evaluation.json())
+    for response in (client.get("/v1/dashboard/profile", params={"user_id": USER}), client.get("/")):
+        assert response.status_code == 200
+        assert_no_region_names(response.json())
 
 
 # --- CORS -------------------------------------------------------------------------------------

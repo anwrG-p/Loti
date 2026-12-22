@@ -86,6 +86,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from backend.app.privacy.telemetry_store import is_tombstoned
+
 from .bloom import DAY_S, TTL_DAYS, TimedBloom
 from .generators import DIMENSION_OF, SCHEMA_TYPES, generate
 from .generators.matrix import radicals
@@ -463,6 +465,10 @@ def stored_doc(path: Path) -> dict | None:
     return {**(doc or {}), "unfinished_write": left}
 
 
+# Shared by all registry instances, state publication and the in-process idle sweep.
+FILE_LOCK = threading.Lock()
+
+
 def purge_idle(directory: Path, days: int = RETENTION_DAYS, now: float | None = None) -> int:
     """Delete the registry files nobody touched for `days` (the file is rewritten on every change,
     so its mtime is the user's last activity). Returns how many were removed."""
@@ -471,14 +477,17 @@ def purge_idle(directory: Path, days: int = RETENTION_DAYS, now: float | None = 
     if not directory.is_dir():
         return 0
     for path in directory.iterdir():
-        if not (path.name.endswith(".json") or path.name.endswith(".json.tmp")) or not path.is_file():
+        if not path.name.endswith((".json", ".json.tmp")):
             continue
         try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
-                removed += path.name.endswith(".json")
+            with FILE_LOCK:
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    removed += path.name.endswith(".json")
         except FileNotFoundError:
-            pass  # deleted meanwhile (privacy delete, a live write's replace)
+            pass
+        except OSError as exc:
+            log.warning("idle file sweep failed (%s)", type(exc).__name__)
     return removed
 
 
@@ -522,7 +531,6 @@ class Dispatcher:
         # Pools, the user table, pins, the dirty set. Re-entrant: a refill future that is already
         # done runs its callback (which takes the lock) in the submitting thread.
         self._lock = threading.RLock()
-        self._io_lock = threading.Lock()  # registry files
         self._pools: dict[PoolKey, deque[Entry]] = {}
         self._key_bytes: dict[PoolKey, int] = {}  # payload bytes per pool
         self._active_at: dict[PoolKey, float] = {}  # last pop or warm, per pool
@@ -978,7 +986,7 @@ class Dispatcher:
             excess -= 1
 
     def _read(self, path: Path) -> UserState | None:
-        # No _io_lock: the caller holds the user, which already serialises it with forget(), and a
+        # No FILE_LOCK: the caller holds the user, which already serialises it with forget(), and a
         # user is only read when not in memory, which a user still being written always is (it
         # stays dirty, so unevictable, until its write lands). Waiting for the writer thread here
         # put its disk time (antivirus scans of the new file included) on the request path.
@@ -1035,11 +1043,16 @@ class Dispatcher:
                     continue  # forgotten, or written by another flush, meanwhile
                 text = json.dumps(st.to_json())
             path = self._path(key)
-            with self._io_lock:
+            with FILE_LOCK:
                 with self._lock:
                     if self._users.get(key) is not st:
                         continue  # forgotten (or reloaded) meanwhile: writing would undo a delete
                 try:
+                    if is_tombstoned(key):
+                        with self._lock:
+                            self._dirty.pop(key, None)
+                            self._users.pop(key, None)
+                        continue
                     path.parent.mkdir(parents=True, exist_ok=True)
                     tmp = path.with_suffix(".json.tmp")
                     tmp.write_text(text, encoding="utf-8")
@@ -1088,7 +1101,7 @@ class Dispatcher:
                         self._replays.pop(rec.get("task_id"), None)  # a damaged record must not stop a delete
             if isinstance(self.trials, TelemetryTrials):
                 self.trials.forget(key)
-            with self._io_lock:
+            with FILE_LOCK:
                 path.with_suffix(".json.tmp").unlink(missing_ok=True)  # a write cut short
                 for _ in range(5):
                     try:
@@ -1109,7 +1122,7 @@ class Dispatcher:
         """The user's registry as stored, or None when nothing is kept for them. A file that is not
         valid JSON is exported as its raw text, so the rest of the export still goes out."""
         path = self._path(key, directory)
-        with self._io_lock:
+        with FILE_LOCK:
             doc = stored_doc(path)
         if directory is None:
             with self._held(key):

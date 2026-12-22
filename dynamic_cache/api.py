@@ -24,8 +24,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from app.lifecycle import FatalStartupError, on_shutdown, on_startup
+from app.privacy.auth import Authorization, active_user, require_user
 from app.privacy.retention import configured_days
-from app.privacy.telemetry_store import ID_PATTERN, register_user_store, telemetry_dir, user_key
+from app.privacy.telemetry_store import ID_PATTERN, register_user_store, telemetry_dir
 from app.tools.exercise_generator import ExerciseGenerator
 from brain_twin_jepa import state_bus
 
@@ -102,6 +103,10 @@ class RateLimiter:
             while len(self._hits) > self.max_keys:
                 self._hits.popitem(last=False)
         return math.ceil(retry) if retry else None
+
+    def forget(self, key: str) -> None:
+        with self._lock:
+            self._hits.pop(key, None)
 
     def reset(self) -> None:
         with self._lock:
@@ -210,6 +215,7 @@ def _forget(key: str, directory: Path | None) -> int:
         return Dispatcher(background=False).forget(key, directory)  # a file op, no shared state
     with _dispatcher_lock:
         d = _dispatcher
+    limiter.forget(key)
     # No dispatcher yet in this process: nothing in memory, so the file is all there is.
     return (d or make_dispatcher(background=False)).forget(key)
 
@@ -243,19 +249,21 @@ def next_task(
     session_id: Annotated[str | None, Query(pattern=ID_PATTERN)] = None,
     seq: Annotated[int, Query(ge=0, le=100_000)] = 0,
     inks: Inks = "classic",
+    authorization: Authorization = None,
 ) -> Response:
     """The next task for this user. With session_id (and seq), the same call returns the same task.
     `inks` picks the Stroop ink preset when Stroop is served; the two presets never share a pool."""
     if not schemas_for(schema_type, dimension):
         raise HTTPException(status_code=422, detail=f"no {schema_type} task has dimension {dimension}")
-    key = user_key(user_id)
-    retry = limiter.hit(key)
-    if retry is not None:
-        raise HTTPException(status_code=429, detail="too many task requests", headers={"Retry-After": str(retry)})
+    key = require_user(user_id, authorization)
     try:
-        served = get_dispatcher().next_task(
-            key, schema_type=schema_type, dimension=dimension, session_id=session_id, seq=seq, inks=inks
-        )
+        with active_user(key):
+            retry = limiter.hit(key)
+            if retry is not None:
+                raise HTTPException(429, "too many task requests", headers={"Retry-After": str(retry)})
+            served = get_dispatcher().next_task(
+                key, schema_type=schema_type, dimension=dimension, session_id=session_id, seq=seq, inks=inks
+            )
     except (NoFreshTask, GenerationError):
         raise HTTPException(status_code=503, detail="no task available, retry", headers={"Retry-After": "1"})
     return Response(served.body, media_type="application/json")

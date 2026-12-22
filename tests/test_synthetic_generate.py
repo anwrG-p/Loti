@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from backend.tests.auth_helpers import authenticated_client
 
 import dataclasses
 from datetime import date
@@ -53,12 +53,10 @@ def test_every_line_validates_against_the_server_model(small):
 
 
 def test_lines_survive_the_real_ingest_route(small, tmp_path, monkeypatch):
-    from app.main import app  # the one API server (backend/app)
-
     monkeypatch.setenv("TELEMETRY_DIR", str(tmp_path))
     f = sorted(small.glob("*.jsonl"))[0]
     ours = [stripped(x) for x in lines(f)]
-    client = TestClient(app)
+    client = authenticated_client(monkeypatch, f.stem, purposes=("telemetry",))
     for i in range(0, len(ours), 100):
         r = client.post("/v1/telemetry/event", json=ours[i : i + 100])
         assert r.status_code == 202, r.text

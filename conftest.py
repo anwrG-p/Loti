@@ -44,6 +44,8 @@ def _isolated_coach_store(tmp_path_factory, monkeypatch):
     """Every suite (not only backend/tests) deletes and exports against a temporary coach chat
     history, never the real data/processed/coach: the privacy delete and export cover that store.
     Also isolate LLM keys so no test makes unexpected external API calls."""
+    monkeypatch.setenv("CONSENT_DIR", str(tmp_path_factory.mktemp("consent")))
+    monkeypatch.setenv("TELEMETRY_DIR", str(tmp_path_factory.mktemp("telemetry")))
     monkeypatch.setenv("COACH_DIR", str(tmp_path_factory.mktemp("coach")))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)

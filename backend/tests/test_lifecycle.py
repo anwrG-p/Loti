@@ -120,3 +120,40 @@ def test_dynamic_cache_registers_its_worker_hooks():
     import dynamic_cache.api  # noqa: F401
 
     assert "dynamic_cache" in lifecycle._startup and "dynamic_cache" in lifecycle._shutdown
+
+
+def test_retention_thread_runs_retries_and_stops(monkeypatch, caplog):
+    import threading
+
+    swept = threading.Event()
+    workers = []
+
+    def sweep(days):
+        assert days == 7
+        workers.append(threading.current_thread())
+        if len(workers) == 1:
+            raise OSError("private path")
+        swept.set()
+
+    monkeypatch.setenv("RETENTION_DAYS", "7")
+    monkeypatch.setattr(lifecycle, "RETENTION_START_S", 0)
+    monkeypatch.setattr(lifecycle, "RETENTION_INTERVAL_S", 0.02)
+    monkeypatch.setattr(lifecycle.retention, "sweep", sweep)
+    with TestClient(app):
+        assert swept.wait(5)
+        assert workers[0].is_alive()
+    assert len(workers) >= 2 and all(worker is workers[0] for worker in workers)
+    assert not workers[0].is_alive()
+    assert "retention sweep failed (OSError)" in caplog.text
+    assert "private path" not in caplog.text
+
+
+def test_retention_start_failure_does_not_stop_server(hooks, monkeypatch, caplog):
+    class BrokenThread(lifecycle.Thread):
+        def start(self):
+            raise RuntimeError("private path")
+
+    monkeypatch.setattr(lifecycle, "Thread", BrokenThread)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+    assert "retention startup failed" in caplog.text and "private path" not in caplog.text

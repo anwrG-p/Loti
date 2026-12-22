@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 
 # The anonymous device id (R13). It is a file name, so no dots or slashes.
@@ -78,6 +79,29 @@ def coach_dir() -> Path:
     """The coach chat history (only what the user saw and picked). data/processed/* is gitignored."""
     env = os.environ.get("COACH_DIR")
     return Path(env) if env else REPO_ROOT / "data" / "processed" / "coach"
+
+
+def consent_dir() -> Path:
+    env = os.environ.get("CONSENT_DIR")
+    return Path(env) if env else REPO_ROOT / "data" / "processed" / "consent"
+
+
+def tombstone_path(user_id: str) -> Path:
+    digest = sha256(user_key(user_id).encode()).hexdigest()
+    return consent_dir() / f"{digest}.erased"
+
+
+def is_tombstoned(user_id: str) -> bool:
+    """Check under the writer's lock, also held by the corresponding delete hook."""
+    try:
+        tombstone_path(user_id).stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+class UserErased(Exception):
+    pass
 
 
 def state_bus_dir() -> Path:
@@ -173,6 +197,8 @@ def append_events(
         return 0
     # ponytail: one lock for the whole directory; per-user locks only if ingest ever contends.
     with telemetry_lock(directory):
+        if any(is_tombstoned(key) for key in {key for key, _ in rows}):
+            raise UserErased()
         for key, row in rows:
             with open(directory / f"{key}.jsonl", "a", encoding="utf-8") as f:
                 f.write(row + "\n")
@@ -196,8 +222,8 @@ def _delete_owned(directory: Path, key: str) -> tuple[int, int]:
     with telemetry_lock(directory):
         for path in _owned(directory, key):
             if path.suffix.lower() == ".jsonl":
-                text = path.read_text(encoding="utf-8")
-                lines += sum(1 for line in text.splitlines() if line.strip())
+                with path.open("rb") as stream:
+                    lines += sum(1 for line in stream if line.strip())
             path.unlink()
             files += 1
     return lines, files
@@ -276,7 +302,7 @@ def export_user(
     """Everything stored for the user as JSONL, or None if nothing is stored.
 
     Telemetry and coach rows as stored, with state files as `"record": "file"` rows
-    (JSON data or base64 bytes), then one line per registered store that keeps something for
+    (JSON data or base64 bytes), consent decisions, then one line per registered store that keeps something for
     them (`{"record": name, "user_id": key, "data": ...}`). Each file is read whole under its
     lock, so the caller can send the result without holding a lock. Raises ExportTooLarge when
     everything together is over `max_bytes` (default EXPORT_MAX_BYTES), LockTimeout if busy,
@@ -288,6 +314,19 @@ def export_user(
     room = limit - len(telemetry or b"")
     chat = _read_all_owned(coach_directory or coach_dir(), key, room, limit)
     room -= len(chat or b"")
+    ledger = None
+    if directory is None:
+        # The authenticated export holds the consent lock across the export.
+        path = consent_dir() / f"{key}.jsonl"
+        try:
+            with path.open("rb") as f:
+                ledger = f.read(room + 1)
+        except FileNotFoundError:
+            pass
+        if ledger:
+            if not ledger.endswith(b"\n"):
+                ledger += b"\n"
+            room -= len(ledger)
     records, failed = [], []
     for name, (_, export) in list(_USER_STORES.items()):
         try:
@@ -304,6 +343,6 @@ def export_user(
     extra = b"".join(records)
     if len(extra) > room:
         raise ExportTooLarge(f"the export is over the {limit}-byte limit")
-    if telemetry is None and chat is None and not records:
+    if telemetry is None and chat is None and ledger is None and not records:
         return None
-    return (telemetry or b"") + (chat or b"") + extra
+    return (telemetry or b"") + (chat or b"") + (ledger or b"") + extra
