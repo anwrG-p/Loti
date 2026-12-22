@@ -8,6 +8,7 @@
 !brain_twin_jepa
 !clustering_engine
 !dynamic_cache
+!calib
 !data/synthetic
 **/__pycache__
 **/tests
