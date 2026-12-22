@@ -4,6 +4,7 @@ import { ExerciseHost } from './ExerciseHost'
 import fixtures from './tasks/fixtures.json'
 import { getUserId } from './tasks/taskSource'
 import { tracker } from './telemetry/tracker'
+import { markPurged } from '../privacy/crossTabPurge'
 import type { TaskPayload, TelemetryEvent } from './telemetry/types'
 import { begin } from '../../tests/exerciseFrame'
 
@@ -74,6 +75,21 @@ test('bumping attempt fetches a fresh task: new task_id and item_id, same sessio
   // The fixture id carries a session token too, so a reload (new session) never repeats it.
   expect(a.task_id.startsWith(`${stroop.task_id}.${a.session_id.slice(0, 8)}.`)).toBe(true)
   expect(a.task_id.length).toBeLessThanOrEqual(48) // server task_id limit
+})
+
+test('a new user id (Delete my data) starts a new session id', async () => {
+  const first = render(host(0))
+  await begin('Color Clash')
+  answer()
+  first.unmount()
+  localStorage.clear()
+  markPurged()
+  render(host(1))
+  await begin('Color Clash')
+  answer()
+  const [a, b] = pushed as [TelemetryEvent, TelemetryEvent]
+  expect(b.user_id).not.toBe(a.user_id)
+  expect(b.session_id).not.toBe(a.session_id)
 })
 
 test('a remount with the same attempt still gets a new task_id (page remounts restart attempt at 0)', async () => {

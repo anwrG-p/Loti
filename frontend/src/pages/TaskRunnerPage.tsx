@@ -86,7 +86,9 @@ export default function TaskRunnerPage() {
       ? undefined
       : currentDim.schemaTypes.find((s) => s === schemaParam) ?? currentDim.schemaTypes[0] ?? 'n_back'
   const [pickedSchema, setPickedSchema] = useState<TaskSchemaType>()
-  const shownSchema = schemaType ?? pickedSchema
+  // The exercise a restart must keep: Resume after "Loti picks" replays the one that was paused.
+  const [keptSchema, setKeptSchema] = useState<TaskSchemaType>()
+  const shownSchema = schemaType ?? pickedSchema ?? keptSchema
   const name = shownSchema ? EXERCISE_NAME[shownSchema] : 'Loti picks'
 
   const [stage, setStage] = useState<Stage>('running')
@@ -139,8 +141,9 @@ export default function TaskRunnerPage() {
   }, [runEvents])
 
   // Start a new block. A load retry below keeps the current attempt.
-  const run = useCallback(() => {
+  const run = useCallback((keep?: TaskSchemaType) => {
     setAttempt(nextAttempt())
+    setKeptSchema(keep)
     setPickedSchema(undefined)
     setBlockEnded(false)
     setBlockStarted(false)
@@ -238,7 +241,7 @@ export default function TaskRunnerPage() {
           </div>
 
           <ExerciseHost
-            schemaType={schemaType}
+            schemaType={schemaType ?? keptSchema}
             attempt={attempt}
             prepare={(t) => adaptTaskForDifficulty(t, difficulty)}
             onDone={complete}
@@ -255,7 +258,7 @@ export default function TaskRunnerPage() {
         <div className="mx-auto my-auto flex max-w-md flex-col items-center gap-4 py-8 text-center">
           <h1 className="font-display text-2xl font-bold text-ink">Paused</h1>
           <p className="text-ink">This exercise will start again from the top.</p>
-          <Button size="lg" onClick={run} autoFocus>
+          <Button size="lg" onClick={() => run(shownSchema)} autoFocus>
             Resume
           </Button>
           {backToTrain}
@@ -302,7 +305,8 @@ export default function TaskRunnerPage() {
           <h1 className="font-display text-2xl font-bold text-ink">This exercise didn't load.</h1>
           <p className="text-ink">Check your connection and try again.</p>
           {judge && errorMsg && <p className="font-mono-tabular text-xs text-ink-muted break-words">{errorMsg}</p>}
-          <Button size="lg" onClick={() => setStage('running')}>
+          {/* A failed load repeats its request; a task that loaded and then broke is replaced. */}
+          <Button size="lg" onClick={() => (pickedSchema ? run(shownSchema) : setStage('running'))}>
             Try again
           </Button>
           {backToTrain}

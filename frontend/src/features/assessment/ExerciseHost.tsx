@@ -21,9 +21,13 @@ type ExerciseHostProps = {
   onTask?: (taskId: string, schemaType: SchemaType) => void
 }
 
-// One session per page load: every task played until a reload shares it.
-let sessionId: string | null = null
-const getSessionId = () => (sessionId ??= newId())
+// One session per page load and user: "Delete my data" changes the user without a reload, and the new
+// one must not be linked to the old by a shared session id.
+let current: { userId: string; id: string } | null = null
+const getSessionId = (userId: string) => {
+  if (current?.userId !== userId) current = { userId, id: newId() }
+  return current.id
+}
 // Counts fetches for the whole page load, so mock task ids stay unique even when an attempt is fetched twice.
 let fetchCount = 0
 
@@ -44,7 +48,7 @@ export function ExerciseHost({ schemaType, attempt, onDone, onBlockEnd, onBlockS
     let live = true
     setRun(null)
     const userId = getUserId()
-    const session = getSessionId()
+    const session = getSessionId(userId)
     const fetchNo = ++fetchCount
     // The same session and attempt always get the same task back, so a repeated request costs nothing.
     fetchNextTask(userId, attempt, { schemaType, sessionId: session }).then(

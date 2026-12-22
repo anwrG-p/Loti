@@ -90,6 +90,36 @@ describe('TaskRunnerPage mounts the real exercises', () => {
     expect(screen.getByText('Ignore what the word says.')).toBeInTheDocument()
   })
 
+  it('Resume after "Loti picks" restarts the paused exercise, not another one', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    const stroop = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'stroop')
+    const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(stroop)))
+    vi.stubGlobal('fetch', fetchTask)
+    renderAt('/task/working_memory?schema=loti')
+    await begin('Color Clash')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+    await screen.findByRole('button', { name: 'Begin' })
+    expect(fetchTask).toHaveBeenCalledTimes(2)
+    expect(new URL(fetchTask.mock.lastCall![0], location.origin).searchParams.get('schema_type')).toBe('stroop')
+  })
+
+  it('Try again replaces a task that loaded but could not be shown', async () => {
+    vi.stubEnv('VITE_USE_MOCKS', 'false')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const matrix = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'matrix')!
+    const fetchTask = vi.fn(async (_url: string) => new Response(JSON.stringify(matrix)))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({ ...matrix, params: {} })))
+    vi.stubGlobal('fetch', fetchTask)
+    renderAt('/task/visuospatial_planning_gf?schema=matrix')
+    fireEvent.click(await screen.findByRole('button', { name: 'Begin' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await screen.findByRole('button', { name: 'Begin' })
+    const seqs = fetchTask.mock.calls.map(([url]) => new URL(url, location.origin).searchParams.get('seq'))
+    expect(seqs).toHaveLength(2)
+    expect(seqs[1]).not.toBe(seqs[0])
+  })
+
   it('reuses request identity on a StrictMode double effect and retry, then uses a new seq on Resume', async () => {
     vi.stubEnv('VITE_USE_MOCKS', 'false')
     const mst = (fixtures as TaskPayload[]).find((t) => t.schema_type === 'mst')
