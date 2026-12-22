@@ -42,7 +42,7 @@ export default function PrivacyPage() {
 
   const choose = () => {
     setChoosing(false)
-    setDeleted('')
+    setDeleted(deletePending() ? 'failed' : '')
   }
 
   return (

@@ -394,6 +394,8 @@ export function useVoiceCoach(): VoiceCoachHookState {
   const [micError, setMicError] = useState<string | null>(null)
 
   const listenerRef = useRef<SpeechListenerController | null>(null)
+  // Goes up on every stop and on unmount, so a permission prompt answered later starts nothing.
+  const attempt = useRef(0)
 
   const synthesisSupported = isSynthesisSupported()
   const recognitionSupported = isRecognitionSupported()
@@ -401,12 +403,14 @@ export function useVoiceCoach(): VoiceCoachHookState {
   // Clean up any ongoing speech or recognition on unmount
   useEffect(() => {
     return () => {
+      attempt.current++
       stopLotiSpeech()
       listenerRef.current?.stop()
     }
   }, [])
 
   const stop = useCallback(() => {
+    attempt.current++
     stopLotiSpeech()
     setIsSpeaking(false)
     if (listenerRef.current) {
@@ -447,10 +451,13 @@ export function useVoiceCoach(): VoiceCoachHookState {
       }
 
       // Check mic permission first
+      const mine = ++attempt.current
       const permState = await getMicPermissionState()
+      if (mine !== attempt.current) return
       if (permState === 'prompt') {
         setIsPromptingMic(true)
         const perm = await requestMicPermission()
+        if (mine !== attempt.current) return
         setIsPromptingMic(false)
         if (!perm.ok) {
           setMicError(perm.error ?? 'Microphone permission denied.')

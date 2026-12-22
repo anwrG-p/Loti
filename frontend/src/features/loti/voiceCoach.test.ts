@@ -238,6 +238,28 @@ describe('voiceCoach module (seam: Web Speech API)', () => {
   })
 
   describe('useVoiceCoach hook', () => {
+    it.each(['stop', 'unmount'] as const)('a microphone prompt answered after %s starts nothing', async (how) => {
+      let allow!: (s: unknown) => void
+      const created = vi.fn()
+      vi.stubGlobal('SpeechRecognition', class extends MockSpeechRecognition { constructor() { super(); created() } })
+      vi.stubGlobal('navigator', {
+        language: 'en-US',
+        permissions: { query: async () => ({ state: 'prompt' }) },
+        mediaDevices: { getUserMedia: () => new Promise((resolve) => { allow = resolve }) },
+      })
+      try {
+        const { result, unmount } = renderHook(() => useVoiceCoach())
+        await act(async () => { result.current.listen() })
+        expect(result.current.isPromptingMic).toBe(true)
+        if (how === 'stop') act(() => result.current.stop())
+        else unmount()
+        await act(async () => allow({ getTracks: () => [] }))
+        expect(created).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('allows toggling voice and controlling speech playback and mic input', async () => {
       const { result } = renderHook(() => useVoiceCoach())
 
