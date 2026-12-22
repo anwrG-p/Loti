@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* `dark:` classes follow the app's theme button, not the computer's setting. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 /* Brand v2 design system: sky blue + coral, Quicksand + Inter, soft clay shape
    (.scratch/brand-v2/spec.md "Brand system"; supersedes the Calm & Clean palette of DEC-010).
    Every colour is defined twice: here in @theme (Tailwind utilities) and in the
