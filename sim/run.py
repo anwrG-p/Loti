@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from .closed_loop import Config, run
-from .families import SEAL, response_family
+from .families import response_family
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,7 +44,7 @@ def manifest(config_bytes: bytes, seed: int, freeze: bytes) -> dict:
         "seed": seed,
         "config_sha256": sha256(config_bytes),
         "contract_sha256": sha256((ROOT / "sim" / "CONTRACT.md").read_bytes().replace(b"\r\n", b"\n")),
-        "f2_sha256": SEAL.read_text().strip(),
+        "f2_sha256": sha256((ROOT / "sim" / "families" / "f2.py").read_bytes().replace(b"\r\n", b"\n")),
         "env_sha256": sha256(freeze),
         "python": platform.python_version(),
     }

@@ -358,6 +358,8 @@ def test_paper_studies_refuse_unfiled_family(cli, options, monkeypatch, tmp_path
 def test_recovery_reports_estimates_and_failed_fits(monkeypatch):
     cfg = Config(users_per_preset=16, trials=60, presets=("stationary",))
     row = recovery.replicate(cfg, 1)
+    redrawn = recovery.replicate(cfg, 1, redraw=True)
+    assert redrawn == recovery.replicate(cfg, 1, redraw=True) != row
     assert row["status"] == "ok"
 
     def unidentified(*args):

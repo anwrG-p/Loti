@@ -28,7 +28,6 @@ TOLERANCE = 0.005
 MAX_STEPS = 20
 WORKERS = 4
 GATE = {"alpha": 0.05, "margin": 0.43, "min_people": 40}
-SERVED_SHIFT = 0.43
 
 
 def study_seeds(seed: int, calibration_reps: int, reps: int) -> tuple[list[int], list[int]]:
@@ -174,7 +173,7 @@ def main(argv: list[str] | None = None) -> None:
     config = {k: v for k, v in vars(args).items() if k != "out"}
     config.update(targets=TARGETS, looks=LOOKS, gate=GATE, calibration_bracket=BRACKET,
                   calibration_tolerance=TOLERANCE, calibration_max_steps=MAX_STEPS,
-                  workers=WORKERS, served_config=asdict(late_config), served_shift=SERVED_SHIFT)
+                  workers=WORKERS, served_config=asdict(late_config))
     freeze = pip_freeze()
     calibration_seeds, seeds = study_seeds(args.seed, args.calibration_reps, args.reps)
     with ProcessPoolExecutor(max_workers=WORKERS) as pool:
@@ -183,6 +182,8 @@ def main(argv: list[str] | None = None) -> None:
                   for pair in pairs]
         shifts = [calibrate(target, pooled, p_correct) if target else 0.0 for target in TARGETS]
         config["item_shifts"] = shifts
+        # The ungated variants sit at the edge of the margin the gate tests, which is marginal.
+        served_shift = config["served_shift"] = shifts[TARGETS.index(GATE["margin"])]
         raw = json.dumps(config, indent=2).encode()
         ran = manifest(raw, args.seed, freeze)
         evaluate_seed = partial(evaluate, users=args.users, family=args.family, shifts=shifts, looks=LOOKS)
@@ -193,7 +194,7 @@ def main(argv: list[str] | None = None) -> None:
 
     summary = [{"target_marginal_shift": target, "item_shift": shift, **summarize(group)}
                for target, shift, group in zip(TARGETS, shifts, rows)]
-    ungated = late_levels(replace(late_config, variant_shift=SERVED_SHIFT, variant_scored=True), args.seed)
+    ungated = late_levels(replace(late_config, variant_shift=served_shift, variant_scored=True), args.seed)
     unshifted = late_levels(replace(late_config, variant_shift=0.0, variant_scored=True), args.seed)
     procedural = late_levels(late_config, args.seed)
     served = [mean_ci(label, values) for label, values in (

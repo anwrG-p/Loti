@@ -24,15 +24,19 @@ Z95 = norm.ppf(0.975)
 WORKERS = 3
 
 
-def replicate(cfg: Config, seed: int) -> dict:
+def replicate(cfg: Config, seed: int, redraw: bool = False) -> dict:
     response_family(cfg.family)
     if cfg.family != "f1":
         raise ValueError("recovery is F1-only: the family must have F1's additive effects")
     rows = run(cfg, seed)
+    correct = [r["correct"] for r in rows]
+    if redraw:  # fresh answers to the same items, so no answer has influenced which items were served
+        draws = np.random.default_rng([seed, 1]).random(len(rows))
+        correct = [int(u < r["p_true"]) for u, r in zip(draws, rows)]
     # The centered ability penalty requires an intercept for F1's nonzero baseline difficulty.
     design = [[1, r["n_vary"] - 1, r["n_dist"], r["n_options"] > 4] for r in rows]
     try:
-        fit = fit_lltm(design, [r["correct"] for r in rows], [r["user"] for r in rows])
+        fit = fit_lltm(design, correct, [r["user"] for r in rows])
         estimates, errors = fit.eta[1:], fit.se[1:]
         if not np.isfinite([estimates, errors]).all():
             raise RuntimeError("nonfinite estimates or standard errors")
@@ -75,6 +79,7 @@ def main(argv: list[str] | None = None) -> None:
         ap.add_argument(f"--{arg}", type=int, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--family", default="f1")
+    ap.add_argument("--redraw", action="store_true", help="redraw the answers, to isolate the effect of adaptive selection")
     args = ap.parse_args(argv)
     try:
         response_family(args.family)
@@ -88,12 +93,12 @@ def main(argv: list[str] | None = None) -> None:
         ap.error(f"{args.out} is not empty: a new run beside an old result would be misread")
 
     cfg = Config(users_per_preset=args.users, trials=args.trials, presets=("stationary",), family=args.family)
-    raw = json.dumps({**asdict(cfg), "reps": args.reps, "seed": args.seed}, indent=2).encode()
+    raw = json.dumps({**asdict(cfg), "reps": args.reps, "seed": args.seed, "redraw": args.redraw}, indent=2).encode()
     freeze = pip_freeze()
     ran = manifest(raw, args.seed, freeze)
     seeds = [int(s.generate_state(1, dtype=np.uint64)[0]) for s in np.random.SeedSequence(args.seed).spawn(args.reps)]
     with ProcessPoolExecutor(max_workers=WORKERS) as pool:
-        fits = pool.map(partial(replicate, cfg), seeds)
+        fits = pool.map(partial(replicate, cfg, redraw=args.redraw), seeds)
         rows = [{"replicate": k, "seed": seed, **fit} for k, (seed, fit) in enumerate(zip(seeds, fits))]
     summary = summarize(rows)
     fields = ["replicate", "seed", "status", "error"] + [k for effect in TRUTH for k in (effect, f"{effect}_se")]

@@ -30,13 +30,18 @@ let equivalent ones in, when it runs inside Loti's real task dispatcher?
   is answered as if the learner's ability were moved by a constant, the item shift.
 - **Planted shifts:** marginal shifts of 0, ±0.43 and ±0.64 logits. The marginal shift is the difference
   between the two arms' overall accuracy, in logits. The item shift that produces each one is found per
-  family by bisection on 40 separate calibration runs, whose seeds are never used for evaluation.
+  family by bisection on 40 separate calibration runs, whose seeds are never used for evaluation. The
+  0 condition is an item shift of exactly 0 and is not calibrated. Hypotheses are judged at these planned
+  targets; the marginal shifts reached in the evaluation runs are reported beside them.
+- **Run length:** each learner answers about 28 trials, extended by 8 at a time if a run has fewer than
+  600 complete pairs. Plateaus and leaps are placed as fractions of the run length.
 
 ## The method under test
 
 The paired gate in `calib/gate.py`: two one-sided tests on the difference between variant and ordinary
-answers, margin ±0.43 logits, alpha 0.05, looks at 200, 400 and 600 pairs with Lan-DeMets spending, at
-least 40 effective people, and a futility stop. A template that is not accepted by 600 pairs is
+answers, margin ±0.43 logits, alpha 0.05, looks at 200, 400 and 600 pairs with Lan-DeMets
+spending of the O'Brien-Fleming type, at least 40 effective people, and a futility stop. It is given the
+first 600 complete pairs in the order completed, with ability and difficulty offsets of zero. A template that is not accepted by 600 pairs is
 rejected. The margin is a convention borrowed from differential item functioning (the ETS "negligible"
 class, below about 0.43 logits). It is not derived from a learning outcome.
 
@@ -53,7 +58,7 @@ Intervals are exact (Clopper-Pearson).
 - **H2, false acceptance of large shifts.** At -0.64 and at +0.64, the one-sided 95% upper bound is
   below 5%.
 - **H3, true acceptance.** With no shift, the one-sided 95% lower bound is above 80%. Earlier
-  calculations that assumed larger errors in ability gave 64 to 81%, so this can fail.
+  calculations with learners at 75 to 85% correct gave 64 to 81%, so this can fail.
 
 Each hypothesis is judged alone, and all three are reported whatever they show. H1 and H2 need both
 signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
@@ -61,7 +66,7 @@ signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
 ## Secondary results, with no pass or fail
 
 - Pairs needed before a decision, at each shift.
-- How far unchecked variants (accepted without the gate, item shift +0.43) move the level Loti serves
+- How far unchecked variants (accepted without the gate, at the item shift calibrated to +0.43 marginal) move the level Loti serves
   over the last quarter of a 240-trial run, compared with ordinary items and with unshifted variants.
 - **Recovery check (F1 only):** bias, empirical and model standard error, and 95% coverage of the
   difficulty effects estimated by `calib/lltm.py` from data served by the staircase.
@@ -70,8 +75,11 @@ signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
 
 ## Rules
 
-- The gate, the dispatcher, the learners and both families are frozen at the commit named when filing.
-- Evaluation seed: 20270101 for F2. One run. It is repeated only if it crashes, with the same seed.
+- The gate, the dispatcher, the study code, the learners and both families are frozen at the commit named when filing.
+- One F2 run, repeated only if it crashes, with the same command and seed. Calibration and evaluation
+  seeds are separate branches of the root seed 20270101; the served-level runs use the root seed itself:
+  `python -m sim.gate_study --family f2 --reps 1000 --calibration-reps 40 --users 60 --seed 20270101 --out results/paper/gate-f2`
+- H1 and H2 read `one_sided95_upper`, and H3 reads `one_sided95_lower`, in the run's `summary.csv`.
 - Every planned run is counted. A run without a decision counts as not accepted.
 - Any departure from this page is listed in the paper.
 
@@ -86,5 +94,4 @@ signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
 ## Before filing
 
 1. The study code is reviewed and merged, and its commit is written here: `______`.
-2. The F1 numbers above are replaced by the full F1 run.
-3. The author reads and agrees with every line.
+2. The author reads and agrees with every line.

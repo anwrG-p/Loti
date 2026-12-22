@@ -76,10 +76,12 @@ move the staircase. Rows carry `variant` (0/1) and `pair` (the variant's task id
 +0.64 on separate seeds, and includes an unshifted arm. It reuses the Dispatcher pairs within each
 replicate and replays the gate with zero ability and difficulty offsets on the first 600 complete
 pairs, in completion order with learners running side by side. The outputs include acceptance with
-exact binomial bounds, achieved marginal shifts and late served levels for the ungated comparison.
+exact binomial bounds, achieved marginal shifts and late served levels for the ungated comparison,
+whose variants use the item shift calibrated to +0.43 marginal.
 
 ## LLTM recovery
 
 `python -m sim.recovery` fits the LLTM to stationary F1 learners in the closed loop with variants
 and probes disabled. It reports recovery of the three radical effects, including fit failures,
-bias, model and empirical standard errors, and interval coverage over successful fits.
+bias, model and empirical standard errors, and interval coverage over successful fits. With `--redraw`
+the same items get fresh answers, so the difference shows what adaptive selection does to the fit.
