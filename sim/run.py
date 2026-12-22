@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from .closed_loop import Config, run
+from .families import SEAL, response_family
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +44,7 @@ def manifest(config_bytes: bytes, seed: int, freeze: bytes) -> dict:
         "seed": seed,
         "config_sha256": sha256(config_bytes),
         "contract_sha256": sha256((ROOT / "sim" / "CONTRACT.md").read_bytes().replace(b"\r\n", b"\n")),
-        "f2_sha256": sha256((ROOT / "sim" / "families" / "f2.py").read_bytes().replace(b"\r\n", b"\n")),
+        "f2_sha256": SEAL.read_text().strip(),
         "env_sha256": sha256(freeze),
         "python": platform.python_version(),
     }
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> None:
         ap.error(f"{args.out} is not empty: a new run beside an old summary.json would be misread")
     raw = args.config.read_bytes()
     cfg = Config.from_json(json.loads(raw))
+    response_family(cfg.family)
     freeze = pip_freeze()
     ran = manifest(raw, args.seed, freeze)  # before the run: the code as it starts, and no wasted run if this fails
     steps: list[dict] = []

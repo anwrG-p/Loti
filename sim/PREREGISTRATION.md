@@ -1,0 +1,88 @@
+# Pre-registration (draft): a calibration gate for AI-written task variants
+
+Status: DRAFT, not filed. The held-out response family F2 cannot run until this page is filed and its
+address is added on a line of its own, as `sim/families/__init__.py` describes.
+
+This is a simulation study. No person takes part, and no AI-written text is tested: a "variant" here is
+a generated matrix item with a planted difficulty shift.
+
+## What is already known
+
+F1, the tuning family, was run before this page was written. All choices below were made knowing its
+results. In 150 F1 runs per condition near the margin, the gate accepted 4.0% and 3.3% of shifted
+templates; in 70 runs with no shift it accepted 98.6%. F1 results are therefore exploratory. **Only the
+F2 run confirms or refutes the hypotheses.** F2's code is sealed by a hash (`sim/families/HELDOUT.sha256`)
+and no F2 result has been seen.
+
+## Aims
+
+Does the gate keep out templates that are harder or easier than the ordinary items they replace, and
+let equivalent ones in, when it runs inside Loti's real task dispatcher?
+
+## Data-generating mechanism
+
+- **Learners:** 60 per run, 15 of each kind in `sim/learners.py` (stationary, learning, plateau, leap).
+- **Items:** matrix tasks chosen by the real dispatcher and its 85% staircase.
+- **Answers:** family F2 (confirmatory) and F1 (exploratory), described in `sim/CONTRACT.md`.
+- **Variants:** paired with an ordinary item of the same radicals, in random order. A variant
+  is answered as if the learner's ability were moved by a constant, the item shift.
+- **Planted shifts:** marginal shifts of 0, ±0.43 and ±0.64 logits. The marginal shift is the difference
+  between the two arms' overall accuracy, in logits. The item shift that produces each one is found per
+  family by bisection on 40 separate calibration runs, whose seeds are never used for evaluation.
+
+## The method under test
+
+The paired gate in `calib/gate.py`: two one-sided tests on the difference between variant and ordinary
+answers, margin ±0.43 logits, alpha 0.05, looks at 200, 400 and 600 pairs with Lan-DeMets spending, at
+least 40 effective people, and a futility stop. A template that is not accepted by 600 pairs is
+rejected. The margin is a convention borrowed from differential item functioning (the ETS "negligible"
+class, below about 0.43 logits). It is not derived from a learning outcome.
+
+## Outcome and size
+
+The outcome is the share of runs in which the gate accepts the template. Each of the five shifts gets
+1,000 runs, so the Monte Carlo standard error is at most 1.6 points, and about 0.7 points at 5%.
+Intervals are exact (Clopper-Pearson).
+
+## Hypotheses (F2)
+
+- **H1, false acceptance at the margin.** At -0.43 and at +0.43, the one-sided 95% upper bound on
+  acceptance is below 7.5%. The nominal rate is 5%; 7.5% is Bradley's liberal robustness limit.
+- **H2, false acceptance of large shifts.** At -0.64 and at +0.64, the one-sided 95% upper bound is
+  below 5%.
+- **H3, true acceptance.** With no shift, the one-sided 95% lower bound is above 80%. Earlier
+  calculations that assumed larger errors in ability gave 64 to 81%, so this can fail.
+
+Each hypothesis is judged alone, and all three are reported whatever they show. H1 and H2 need both
+signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
+
+## Secondary results, with no pass or fail
+
+- Pairs needed before a decision, at each shift.
+- How far unchecked variants (accepted without the gate, item shift +0.43) move the level Loti serves
+  over the last quarter of a 240-trial run, compared with ordinary items and with unshifted variants.
+- **Recovery check (F1 only):** bias, empirical and model standard error, and 95% coverage of the
+  difficulty effects estimated by `calib/lltm.py` from data served by the staircase.
+- **Progress figure (F1):** slopes of accuracy, served level and probe accuracy per 100 trials against
+  the bands fixed in `sim/CONTRACT.md` (±0.02 accuracy, ±0.05 level).
+
+## Rules
+
+- The gate, the dispatcher, the learners and both families are frozen at the commit named when filing.
+- Evaluation seed: 20270101 for F2. One run. It is repeated only if it crashes, with the same seed.
+- Every planned run is counted. A run without a decision counts as not accepted.
+- Any departure from this page is listed in the paper.
+
+## Known limits
+
+- Variants differ from ordinary items only by a constant shift. Variants that measure something else, or
+  separate strong and weak learners differently, are not tested, and a difficulty test would miss some.
+- Each learner gives about 30 answers in a gate run, so most are still far from their 85% level.
+- One exercise type (matrix), one template at a time, and learners who never quit.
+- Two response families, both written by the authors.
+
+## Before filing
+
+1. The study code is reviewed and merged, and its commit is written here: `______`.
+2. The F1 numbers above are replaced by the full F1 run.
+3. The author reads and agrees with every line.

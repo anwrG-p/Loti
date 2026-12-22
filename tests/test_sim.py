@@ -1,5 +1,6 @@
 """The closed-loop simulator (sim/, CONTRACT.md): truth, radicals, families, loop, parity, determinism."""
 
+import csv
 import hashlib
 import json
 import math
@@ -13,14 +14,14 @@ import pytest
 
 from dynamic_cache.cache_dispatcher import START_THETA, TelemetryTrials, Trial, scored
 from dynamic_cache.generators import generate
-from sim import families
+from sim import analysis, families, gate_study, recovery
 from sim.analysis import summarize
 from sim.closed_loop import PROBE_LEVEL, Config, TrialLog, run
-from sim.families import f1, f2
+from sim.families import f1
 from sim.gate_study import complete_pairs, replicate
 from sim.learners import PRESETS, Learner, make_learner
 from dynamic_cache.generators.matrix import radicals
-from sim.run import pip_freeze
+from sim.run import pip_freeze, write_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,6 +70,8 @@ def test_f1_is_a_1pl_in_the_radicals():
 
 
 def test_f2_has_a_guessing_floor_and_differs_from_f1():
+    from sim.families import f2
+
     rad = {"n_vary": 3, "n_dist": 3, "n_options": 6}
     assert f2.p_correct(-30.0, rad, "matrix-1-a") == pytest.approx(1 / 6, abs=1e-6)
     assert f2.difficulty(rad) != f1.difficulty(rad)
@@ -307,3 +310,86 @@ def test_the_gate_study_measures_no_shift_and_rejects_a_large_one():
     assert same["decision"] in ("accept", "reject") and abs(same["delta"]) < easier["delta"]
     assert easier["decision"] == "reject" and easier["delta"] > 0.43
     assert easier["p_variant"] > easier["p_control"]
+
+
+
+def test_gate_calibrates_on_reusable_pairs():
+    seed = 5
+    looks = (80,)
+    pairs = gate_study.collect_pairs(8, seed, "f1", looks[-1])
+    p_correct = families.response_family("f1")
+    for target in (-0.64, -0.43, 0.43, 0.64):
+        shift = gate_study.calibrate(target, pairs, p_correct)
+        rerun = gate_study.collect_pairs(8, seed, "f1", looks[-1], shift)
+        probabilities = gate_study.variant_probabilities(pairs, shift, p_correct)
+        assert len(rerun) == len(pairs) == looks[-1]
+        for (v, c, a, draw), p, actual in zip(pairs, probabilities, rerun):
+            assert actual == ({**v, "p_true": round(p, 6), "correct": int(draw < p)}, c, a, draw)
+        summary = gate_study.summarize([gate_study.replay(pairs, shift, p_correct, looks)])
+        assert summary["marginal_shift"] == pytest.approx(target, abs=0.005)
+    with pytest.raises(ValueError, match="outside the calibration bracket"):
+        gate_study.calibrate(10, pairs, p_correct)
+
+
+def test_study_seed_branches_are_disjoint():
+    calibration, evaluation = gate_study.study_seeds(1, 40, 200)
+    assert len(set(calibration + evaluation)) == 240
+    assert gate_study.study_seeds(1, 3, 3) == (calibration[:3], evaluation[:3])
+
+
+@pytest.mark.parametrize("cli, options", [
+    (gate_study, []), (recovery, ["--trials", "60"]),
+])
+def test_paper_studies_refuse_unfiled_family(cli, options, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(families, "PREREGISTRATION", tmp_path / "absent")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("run setup reached before family guard")
+
+    monkeypatch.setattr(cli, "pip_freeze", unexpected)
+    monkeypatch.setattr(cli, "run", unexpected)
+    out = tmp_path / "output"
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["--family", "f2", "--reps", "1", "--users", "40", "--seed", "1", "--out", str(out), *options])
+    assert "pre-registration" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_recovery_reports_estimates_and_failed_fits(monkeypatch):
+    cfg = Config(users_per_preset=16, trials=60, presets=("stationary",))
+    row = recovery.replicate(cfg, 1)
+    assert row["status"] == "ok"
+
+    def unidentified(*args):
+        raise recovery.UnidentifiedError("planted rank failure")
+
+    monkeypatch.setattr(recovery, "fit_lltm", unidentified)
+    failed = recovery.replicate(Config(users_per_preset=1, trials=2, presets=("stationary",)), 2)
+    assert failed == {"status": "UnidentifiedError", "error": "planted rank failure"}
+    for effect in recovery.summarize([row, row, failed]):
+        assert effect["successful"] == 2 and effect["failed"] == 1
+        assert np.isfinite([effect[k] for k in ("mean_estimate", "mean_model_se", "bias", "rmse",
+                                               "empirical_se", "coverage95", "bias_mcse", "coverage_mcse")]).all()
+    assert all(effect["mean_estimate"] is None for effect in recovery.summarize([failed]))
+
+
+def test_analysis_writes_user_weighted_curves(tmp_path):
+    rows = [
+        dict(user=u, preset="p", t=t, probe=probe, correct=y, served_level=level, true_ability=a)
+        for u, t, probe, y, level, a in [
+            ("u", 0, 0, 0, 0.2, 1), ("u", 39, 0, 0, 0.4, 1), ("v", 39, 0, 1, 0.7, 3),
+            ("u", 39, 1, 1, 0.9, 99), ("v", 39, 1, 0, 0.9, 99), ("u", 40, 0, 1, 0.8, 4),
+        ]
+    ]
+    path = tmp_path / "trials.csv"
+    write_csv(rows, path, list(rows[0]))
+    analysis.main([str(path)])
+    with (tmp_path / "curves.csv").open(newline="") as f:
+        first, second = csv.DictReader(f)
+    assert (first["preset"], first["bin_start"], first["bin_end"]) == ("p", "0", "40")
+    assert (second["bin_start"], second["bin_end"]) == ("40", "80")
+    for signal, mean, se in (("accuracy", .5, .5), ("served_level", .5, .2),
+                             ("probe_accuracy", .5, .5), ("true_ability", 2, 1)):
+        assert float(first[signal]) == pytest.approx(mean)
+        assert float(first[f"{signal}_se"]) == pytest.approx(se)
+    assert float(second["accuracy"]) == 1 and second["accuracy_se"] == second["probe_accuracy"] == ""

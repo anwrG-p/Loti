@@ -7,10 +7,17 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from . import f1, f2
+from . import f1
 
-FAMILIES: dict[str, Callable[[float, dict, str], float]] = {"f1": f1.p_correct, "f2": f2.p_correct}
-HELD_OUT = {"f2": Path(f2.__file__)}
+
+def _held_out_probability(ability: float, radicals: dict, task_id: str) -> float:
+    from . import f2
+
+    return f2.p_correct(ability, radicals, task_id)
+
+
+FAMILIES: dict[str, Callable[[float, dict, str], float]] = {"f1": f1.p_correct, "f2": _held_out_probability}
+HELD_OUT = {"f2": Path(__file__).with_name("f2.py")}
 SEAL = Path(__file__).with_name("HELDOUT.sha256")
 PREREGISTRATION = Path(__file__).parents[1] / "PREREGISTRATION.md"
 

@@ -151,11 +151,13 @@ def _offer_variants(d: Dispatcher, bodies: dict[str, bytes], rng) -> None:
         d.offer(archetype, schema, level, [Entry(task_id, bodies[task_id], 0, LLM_SOURCE)])
 
 
-def run(cfg: Config, seed: int, log: TrialLog | None = None, steps: list[dict] | None = None) -> list[dict]:
+def run(cfg: Config, seed: int, log: TrialLog | None = None, steps: list[dict] | None = None, *,
+        variant_trials: dict[tuple[str, int], tuple[float, float]] | None = None) -> list[dict]:
     """One seeded run: a row per trial (served and probe), in serving order. `log` swaps the trial
     store (the parity test passes one backed by real JSONL telemetry). `steps` collects every move of
     the served level. A learner depends only on the seed, its preset and its number, so changing the
-    presets or the group size leaves every other learner's rows as they were."""
+    presets or the group size leaves every other learner's rows as they were. `variant_trials`
+    captures exact abilities and response draws for gate replay."""
     p_correct = response_family(cfg.family)
     probes = [generate(SCHEMA, PROBE_LEVEL, 10_000 + k) for k in range(cfg.trials // cfg.probe_every)] if cfg.probe_every else []
     clock, log = FakeClock(), (TrialLog() if log is None else log)
@@ -167,11 +169,11 @@ def run(cfg: Config, seed: int, log: TrialLog | None = None, steps: list[dict] |
 
     accepted = [f"{SCHEMA}:{TEMPLATE}"] if cfg.variant_scored else []
     with nullcontext() if cfg.variant_shift is None else _template_list(accepted):
-        _run_all(cfg, seed, log, clock, p_correct, probes, on_step, rows)
+        _run_all(cfg, seed, log, clock, p_correct, probes, on_step, rows, variant_trials)
     return rows
 
 
-def _run_all(cfg: Config, seed: int, log: TrialLog, clock, p_correct, probes, on_step, rows: list[dict]) -> None:
+def _run_all(cfg: Config, seed: int, log: TrialLog, clock, p_correct, probes, on_step, rows, variant_trials) -> None:
     for preset in cfg.presets:
         for i in range(cfg.users_per_preset):
             ss = np.random.SeedSequence(seed, spawn_key=(PRESETS.index(preset), i))
@@ -188,7 +190,8 @@ def _run_all(cfg: Config, seed: int, log: TrialLog, clock, p_correct, probes, on
                 if cfg.variant_shift is not None:
                     offer = partial(_offer_variants, d, bodies, np.random.default_rng(variant_ss))
                 try:
-                    served = _run_user(d, log, clock, key, learner, rng, probe_rng, cfg, p_correct, own_probes, offer)
+                    served = _run_user(d, log, clock, key, learner, rng, probe_rng, cfg, p_correct,
+                                       own_probes, offer, variant_trials)
                     pairs = (d.export(key) or {}).get("pairs", [])
                 finally:
                     d.close()
@@ -199,7 +202,8 @@ def _run_all(cfg: Config, seed: int, log: TrialLog, clock, p_correct, probes, on
             rows += served
 
 
-def _run_user(d, log, clock, key, learner: Learner, rng, probe_rng, cfg: Config, p_correct, probes, offer) -> list[dict]:
+def _run_user(d, log, clock, key, learner: Learner, rng, probe_rng, cfg: Config, p_correct, probes,
+              offer, variant_trials) -> list[dict]:
     rows = []
     clock.now = EPOCH
     for t in range(cfg.trials):
@@ -215,7 +219,10 @@ def _run_user(d, log, clock, key, learner: Learner, rng, probe_rng, cfg: Config,
         a = learner.ability(t)
         shift = cfg.variant_shift if task_template(served.task_id) else 0.0
         p = p_correct(a + shift, rad, served.task_id)  # a shift on the success logit
-        correct = bool(rng.random() < p)
+        draw = rng.random()
+        if variant_trials is not None and task_template(served.task_id):
+            variant_trials[key, t] = (a, draw)
+        correct = bool(draw < p)
         received = clock.now.isoformat()
         log.add(key, Trial(correct, f"{received}|s{session}|{served.task_id}|0"))
         rows.append(_row(key, learner, t, session, served.task_id, served.theta, rad, a, p, correct, probe=0))
