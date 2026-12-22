@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +21,7 @@ from .run import manifest, pip_freeze, write_csv
 
 TRUTH = {"n_vary_minus_one": B_VARY, "n_dist": B_DIST, "options_gt_four": B_OPTIONS}
 Z95 = norm.ppf(0.975)
+WORKERS = 3
 
 
 def replicate(cfg: Config, seed: int) -> dict:
@@ -89,7 +92,9 @@ def main(argv: list[str] | None = None) -> None:
     freeze = pip_freeze()
     ran = manifest(raw, args.seed, freeze)
     seeds = [int(s.generate_state(1, dtype=np.uint64)[0]) for s in np.random.SeedSequence(args.seed).spawn(args.reps)]
-    rows = [{"replicate": k, "seed": seed, **replicate(cfg, seed)} for k, seed in enumerate(seeds)]
+    with ProcessPoolExecutor(max_workers=WORKERS) as pool:
+        fits = pool.map(partial(replicate, cfg), seeds)
+        rows = [{"replicate": k, "seed": seed, **fit} for k, (seed, fit) in enumerate(zip(seeds, fits))]
     summary = summarize(rows)
     fields = ["replicate", "seed", "status", "error"] + [k for effect in TRUTH for k in (effect, f"{effect}_se")]
     args.out.mkdir(parents=True, exist_ok=True)
