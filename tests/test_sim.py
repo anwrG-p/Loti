@@ -17,7 +17,7 @@ from sim.analysis import summarize
 from sim.closed_loop import PROBE_LEVEL, Config, TrialLog, run
 from sim.families import f1, f2
 from sim.learners import PRESETS, Learner, make_learner
-from sim.matrix_model import radicals
+from dynamic_cache.generators.matrix import radicals
 from sim.run import pip_freeze
 
 ROOT = Path(__file__).resolve().parents[1]

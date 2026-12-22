@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest
 from ai_coach.llm_gemini import GeminiRunner
 from dynamic_cache import api
 from dynamic_cache import llm_worker as lw
-from dynamic_cache.cache_dispatcher import Dispatcher, schema_of
+from dynamic_cache.cache_dispatcher import Dispatcher, schema_of, template_list_path
 from dynamic_cache.generators import TASK_ID_RE, generate, validate_payload
 from dynamic_cache.llm_worker import LlmPoolWorker, VariantArchive
 
@@ -96,6 +97,8 @@ def test_valid_variants_enter_the_pool_and_are_served(setup, schema):
     assert d.pool_stock()[("neutral", schema, 0.5)] == (count, count)
 
     task = served(d, "u1", schema)
+    if schema == "matrix" and "-llm-" not in task["task_id"]:
+        task = served(d, "u1", schema)  # the control can be first
     assert "-llm-" in task["task_id"]
     shown = [lw.rename_terms(v) for v in variants] if schema == "relational" else variants
     assert task["params"] in shown
@@ -121,8 +124,12 @@ def test_source_is_recorded_and_ids_are_content_hashes(setup):
     worker.run_once()
     ids = []
     for k in range(6):
-        d.next_task(f"u{k}", schema_type="matrix", session_id="s1", seq=0)
-        rec = d.export(f"u{k}")["sessions"]["s1|0|matrix|"]
+        user = f"u{k}"
+        first = d.next_task(user, schema_type="matrix", session_id="s1", seq=0)
+        seq = 0 if "-llm-" in first.task_id else 1
+        if seq:
+            d.next_task(user, schema_type="matrix", session_id="s1", seq=seq)
+        rec = d.export(user)["sessions"][f"s1|{seq}|matrix|"]
         assert rec["source"] == "llm"
         ids.append(rec["task_id"])
     # a procedural serve records its source too
@@ -133,10 +140,12 @@ def test_source_is_recorded_and_ids_are_content_hashes(setup):
     for task_id in ids:
         assert TASK_ID_RE.match(task_id) and len(task_id) <= 48
         assert schema_of(task_id) == "matrix"  # the staircase counts its trials
-        assert task_id.startswith("matrix-llm-")  # never a procedural `{schema}-{digits}-` id
+        assert re.fullmatch(rf"matrix-llm-{worker.templates['matrix']}-[0-9a-f]{{16}}", task_id)
+        record = json.loads(worker.archive._path(task_id).read_text(encoding="utf-8"))
+        assert record["template"] == worker.templates["matrix"]
     p = params("matrix", 0.5, 1)
-    assert lw.variant_id("matrix", p) == lw.variant_id("matrix", copy.deepcopy(p))
-    longest = lw.variant_id("relational", params("relational", 0.5, 1))[0].replace("relational", "mental_rotation")
+    assert lw.variant_id("matrix", p, "ab12cd") == lw.variant_id("matrix", copy.deepcopy(p), "ab12cd")
+    longest = lw.variant_id("relational", params("relational", 0.5, 1), "ab12cd")[0].replace("relational", "mental_rotation")
     assert len(longest) <= 48
 
 
@@ -158,7 +167,7 @@ def test_an_llm_session_replays_the_same_bytes_after_a_restart(setup, tmp_path):
 def test_a_tampered_archive_entry_is_not_replayed(tmp_path):
     archive = VariantArchive(lambda: tmp_path)
     p = params("stroop", 0.5, 1)
-    task_id, seed = lw.variant_id("stroop", p)
+    task_id, seed = lw.variant_id("stroop", p, "ab12cd")
     payload = {"task_id": task_id, "dimension": "executive_function", "schema_type": "stroop", "params": p, "surface_seed": seed}
     archive.put(payload, {"source": "llm"})
     assert archive.get(task_id) == lw.serialise(payload)
@@ -174,7 +183,7 @@ def test_old_archive_entries_are_purged(tmp_path):
 
     archive = VariantArchive(lambda: tmp_path)
     p = params("stroop", 0.5, 2)
-    task_id, seed = lw.variant_id("stroop", p)
+    task_id, seed = lw.variant_id("stroop", p, "ab12cd")
     archive.put({"task_id": task_id, "dimension": "executive_function", "schema_type": "stroop", "params": p, "surface_seed": seed}, {})
     old = T0 - (lw.ARCHIVE_DAYS + 1) * 86_400
     os.utime(tmp_path / f"{task_id}.json", (old, old))
@@ -315,7 +324,7 @@ def test_relational_terms_are_always_procedural_tokens(setup):
             assert (a["answer"], a["inverted"], a["hops"]) == (b["answer"], b["inverted"], b["hops"])
             assert [s["rel"] for s in a["premises"]] == [s["rel"] for s in b["premises"]]
     # the id is the hash of what is served, and equal LLM output gives the equal variant
-    assert task["task_id"] == lw.variant_id("relational", task["params"])[0]
+    assert task["task_id"] == lw.variant_id("relational", task["params"], worker.templates["relational"])[0]
     assert lw.rename_terms(variant) == lw.rename_terms(copy.deepcopy(variant))
 
 
@@ -530,10 +539,10 @@ def test_writes_use_a_per_process_tmp_name(setup, tmp_path, monkeypatch):
 
 def test_a_replay_runs_the_content_gate_again(tmp_path):
     archive = VariantArchive(lambda: tmp_path)
-    bad = lw._envelope("relational", rename_items(params("relational", 0.5, 5), ["coon"]))  # an older, laxer build
+    bad = lw._envelope("relational", rename_items(params("relational", 0.5, 5), ["coon"]), "ab12cd")  # an older, laxer build
     archive.put(bad, {"source": "llm"})
     assert archive.get(bad["task_id"]) is None
-    ok = lw._envelope("relational", params("relational", 0.5, 5))
+    ok = lw._envelope("relational", params("relational", 0.5, 5), "ab12cd")
     archive.put(ok, {"source": "llm"})
     assert archive.get(ok["task_id"]) == lw.serialise(ok)
 
@@ -589,7 +598,7 @@ def llm_entries(n: int, size: int = 0, start: int = 500) -> list:
     """Real stroop variants as LLM entries (bodies padded to `size` when given)."""
     out = []
     for k in range(n):
-        payload = lw._envelope("stroop", params("stroop", 0.5, start + k))
+        payload = lw._envelope("stroop", params("stroop", 0.5, start + k), "ab12cd")
         body = lw.serialise(payload)
         out.append(lw.Entry(payload["task_id"], body + b" " * max(0, size - len(body)), 0, "llm"))
     return out
@@ -812,3 +821,24 @@ def test_the_response_schema_is_what_gemini_accepts():
         walk(lw.response_schema(schema, 2))
     cells = lw.response_schema("matrix", 1)["properties"]["variants"]["items"]["properties"]["cells"]
     assert cells["items"]["nullable"] is True
+
+
+def test_changed_model_or_prompt_changes_template(monkeypatch):
+    original = lw.template_id("matrix", "model-a")
+    assert lw.template_id("matrix", "model-b") != original
+    build_prompt = lw.build_prompt
+
+    def changed_prompt(*args):
+        system, contents = build_prompt(*args)
+        return system + " Changed.", contents
+
+    monkeypatch.setattr(lw, "build_prompt", changed_prompt)
+    assert lw.template_id("matrix", "model-a") != original
+
+
+def test_worker_skips_rejected_template(setup):
+    _, worker, fake = setup(reply([]), schema="matrix")
+    template_list_path().write_text(json.dumps({"accepted": [], "rejected": [f"matrix:{worker.templates['matrix']}"]}),
+                                    encoding="utf-8")
+    assert worker.run_once() == "no_target"
+    assert fake.requests == []

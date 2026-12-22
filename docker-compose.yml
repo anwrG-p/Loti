@@ -26,6 +26,7 @@ services:
       # The coach chat history, same arrangement (COACH_DIR). Delete, export and retention cover it.
       - coach:/data/coach
       # LLM task variants (BE-13) and the pool's daily call count: task content, no user data.
+      # Also the calibration gate's decisions: docker compose exec backend python -m dynamic_cache.gate_cli
       - llm_variants:/data/llm_variants
       # The state bus's per-user cluster state (STATE_BUS_DIR, BE-11). Delete, export and retention
       # cover it. The models themselves are baked into the image at build time

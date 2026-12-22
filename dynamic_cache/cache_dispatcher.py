@@ -82,11 +82,13 @@ from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from .bloom import DAY_S, TTL_DAYS, TimedBloom
 from .generators import DIMENSION_OF, SCHEMA_TYPES, generate
+from .generators.matrix import radicals
 from .parameter_projector import BOUNDS, START_THETA, clamp, project
 
 log = logging.getLogger(__name__)
@@ -170,13 +172,43 @@ class Entry(NamedTuple):
 
 
 PROCEDURAL = "procedural"
-LLM_SOURCE = "llm"  # LLM variant ids are `{schema}-llm-{hash}` (llm_worker.variant_id)
+LLM_SOURCE = "llm"
+_TEMPLATE_ID = re.compile(r"([a-z_]+)-llm-([0-9a-f]{6})-[0-9a-f]{16}")
+_TEMPLATE_KEY = re.compile(r"[a-z_]+:[0-9a-f]{6}")
+
+
+def task_template(task_id: str) -> str | None:
+    match = _TEMPLATE_ID.fullmatch(task_id)
+    return ":".join(match.groups()) if match and match[1] in SCHEMA_TYPES else None
+
+
+def template_list_path() -> Path:
+    env = os.environ.get("TEMPLATE_LIST_PATH")
+    return Path(env) if env else Path(__file__).resolve().parents[1] / "data" / "processed" / "calib" / "templates.json"
+
+
+def read_template_lists(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        accepted, rejected = doc["accepted"], doc["rejected"]
+        if all(isinstance(items, list) and all(isinstance(k, str) and _TEMPLATE_KEY.fullmatch(k)
+                                              for k in items) for items in (accepted, rejected)):
+            if not set(accepted).intersection(rejected):
+                return frozenset(accepted), frozenset(rejected)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return frozenset(), frozenset()
+
+
+@cache
+def template_lists() -> tuple[frozenset[str], frozenset[str]]:
+    # A restart picks up a new decision.
+    return read_template_lists(template_list_path())
 
 
 def scored(task_id: str) -> bool:
-    """Whether a task's trials may move ability: LLM variants carry zero weight until a
-    calibration gate admits them (none exists yet), so their trials are stored but never scored."""
-    return f"-{LLM_SOURCE}-" not in task_id
+    """Whether a task's trials may move ability."""
+    return f"-{LLM_SOURCE}-" not in task_id or task_template(task_id) in template_lists()[0]
 
 
 class Served(NamedTuple):
@@ -377,8 +409,14 @@ class UserState:
     schemas: dict[str, dict] = field(default_factory=dict)
     last: float = 0.0  # last time a task was served
 
+    pending: dict | None = None
+    pairs: list[dict] = field(default_factory=list)
+
     def to_json(self) -> dict:
-        return {"v": 1, "seen": self.seen.to_json(), "sessions": self.sessions, "schemas": self.schemas, "last": self.last}
+        doc = {"v": 1, "seen": self.seen.to_json(), "sessions": self.sessions, "schemas": self.schemas, "last": self.last}
+        if self.pairs:
+            doc.update(pending=self.pending, pairs=self.pairs)
+        return doc
 
     @classmethod
     def from_json(cls, doc: Mapping) -> "UserState":
@@ -387,6 +425,8 @@ class UserState:
             dict(doc.get("sessions") or {}),
             dict(doc.get("schemas") or {}),
             float(doc.get("last") or 0.0),
+            doc.get("pending"),
+            list(doc.get("pairs") or []),
         )
 
     def prune(self, now: float) -> None:
@@ -1178,30 +1218,54 @@ class Dispatcher:
             pool_key = (archetype, chosen, level, ink)
 
             entry = None
-            with self._lock:
-                pool = self._pools.setdefault(pool_key, deque())
-                skipped = []
-                while pool:
-                    e = pool.popleft()
-                    if st.seen.seen(e.task_id, now):
-                        skipped.append(e)  # someone else may still use it
-                    else:
+            if chosen == "matrix" and st.pending is not None:
+                rec = st.pending
+                body = (self.variants(rec["task_id"]) if rec["source"] == LLM_SOURCE
+                        else self._replay(rec))
+                if body is not None and task_template(rec["task_id"]) not in template_lists()[1]:
+                    entry = Entry(rec["task_id"], body, rec["seed"], rec["source"])
+                    level, archetype = rec["theta"], rec["archetype"]
+                st.pending = None
+                self._mark_dirty(key)
+
+            if entry is None:
+                with self._lock:
+                    pool = self._pools.setdefault(pool_key, deque())
+                    skipped = []
+                    while pool:
+                        e = pool.popleft()
+                        if e.source == LLM_SOURCE and task_template(e.task_id) in template_lists()[1]:
+                            self._take(pool_key, e)
+                        elif st.seen.seen(e.task_id, now):
+                            skipped.append(e)  # someone else may still use it
+                        else:
+                            entry = e
+                            self._take(pool_key, e)
+                            break
+                    pool.extendleft(reversed(skipped))
+                    mono = self._mono()
+                    self._note_pop(pool_key, mono)  # demand counts inline builds too
+                    self._check_low_water(pool_key, mono)
+                self._pump()
+                tries = 0
+                while entry is None:
+                    if tries == FRESH_TRIES:
+                        raise NoFreshTask(f"no unseen {chosen} task after {FRESH_TRIES} tries")
+                    tries += 1
+                    e = build_entry(archetype, chosen, level, ink, self.seed_source())
+                    if not st.seen.seen(e.task_id, now):
                         entry = e
-                        self._take(pool_key, e)
-                        break
-                pool.extendleft(reversed(skipped))
-                mono = self._mono()
-                self._note_pop(pool_key, mono)  # demand counts inline builds too
-                self._check_low_water(pool_key, mono)
-            self._pump()
-            tries = 0
-            while entry is None:
-                if tries == FRESH_TRIES:
-                    raise NoFreshTask(f"no unseen {chosen} task after {FRESH_TRIES} tries")
-                tries += 1
-                e = build_entry(archetype, chosen, level, ink, self.seed_source())
-                if not st.seen.seen(e.task_id, now):
-                    entry = e
+
+                if chosen == "matrix" and entry.source == LLM_SOURCE and task_template(entry.task_id) and not scored(entry.task_id):
+                    cell = radicals(json.loads(entry.body))
+                    for _ in range(FRESH_TRIES):
+                        control = build_entry(archetype, chosen, level, ink, self.seed_source())
+                        if radicals(json.loads(control.body)) == cell and not st.seen.seen(control.task_id, now):
+                            st.pairs.append({"variant": entry.task_id, "control": control.task_id, "at": now})
+                            entry, pending = (entry, control) if random.Random(self.seed_source()).getrandbits(1) else (control, entry)
+                            st.pending = {"task_id": pending.task_id, "source": pending.source, "seed": pending.seed,
+                                          "schema": chosen, "theta": level, "archetype": archetype}
+                            break
 
             st.seen.add(entry.task_id, now)
             previous = st.schemas.get(chosen)
@@ -1209,8 +1273,9 @@ class Dispatcher:
             if self.on_step is not None and previous is not None:
                 # Only the 85% rule moves a seeded staircase, so a new served level is its decision.
                 old_level = theta_level(chosen, previous["theta"])
-                if old_level != level:
-                    self.on_step(key, chosen, old_level, level)
+                new_level = theta_level(chosen, theta)
+                if old_level != new_level:
+                    self.on_step(key, chosen, old_level, new_level)
             st.last = now
             if ikey:
                 st.sessions[ikey] = {

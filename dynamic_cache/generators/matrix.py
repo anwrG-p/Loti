@@ -21,6 +21,7 @@ DEFAULT_BLOCK_SIZE = 12
 # Rule kinds per attribute (Carpenter, Just & Shell 1990 style): constant in a row, a progression
 # along the row (count only), or a distribution of three values over each row (a Latin square).
 KINDS = {"shape": ("row", "distribution"), "color": ("row", "distribution"), "count": ("progression", "row", "distribution")}
+ATTRS = ("shape", "count", "color")
 DOMAIN = {"shape": SHAPES, "count": COUNTS, "color": COLORS}
 
 
@@ -90,3 +91,19 @@ def build(rng: random.Random, theta: float, n_options: int | None = None) -> dic
     at = rng.randrange(n_options)
     options.insert(at, answer)
     return {"cells": cells, "options": options, "answer": at, "time_limit_ms": TIME_LIMIT_MS}
+
+
+def radicals(payload: dict) -> dict[str, int]:
+    params = payload["params"]
+    cells = list(params["cells"])
+    cells[8] = params["options"][params["answer"]]  # the missing cell is the answer
+    n_vary = n_dist = 0
+    for attr in ATTRS:
+        grid = [[cells[3 * r + c][attr] for c in range(3)] for r in range(3)]
+        if len({v for row in grid for v in row}) == 1:
+            continue  # fixed
+        n_vary += 1
+        varies_in_row = any(len(set(row)) > 1 for row in grid)
+        varies_in_col = any(len({grid[r][c] for r in range(3)}) > 1 for c in range(3))
+        n_dist += varies_in_row and varies_in_col  # row rule: columns constant; progression: rows equal
+    return {"n_vary": n_vary, "n_dist": n_dist, "n_options": len(params["options"])}

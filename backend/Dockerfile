@@ -18,6 +18,7 @@ COPY brain_twin_jepa/ brain_twin_jepa/
 COPY clustering_engine/ clustering_engine/
 COPY dynamic_cache/ dynamic_cache/
 COPY backend/app/ backend/app/
+COPY calib/ calib/
 # The BE-08 generator: the bootstrap below fits the served models on its synthetic users.
 COPY data/synthetic/ data/synthetic/
 
@@ -36,6 +37,7 @@ ENV TELEMETRY_DIR=/data/telemetry
 ENV TASK_REGISTRY_DIR=/data/task_registry
 ENV COACH_DIR=/data/coach
 ENV LLM_VARIANT_DIR=/data/llm_variants
+ENV TEMPLATE_LIST_PATH=/data/llm_variants/templates.json
 ENV STATE_BUS_DIR=/data/state_bus
 EXPOSE 8000
 

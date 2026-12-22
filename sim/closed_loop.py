@@ -30,7 +30,7 @@ from dynamic_cache.generators import generate  # noqa: E402
 
 from .families import FAMILIES, response_family  # noqa: E402
 from .learners import PRESETS, Learner, make_learner  # noqa: E402
-from .matrix_model import radicals  # noqa: E402
+from dynamic_cache.generators.matrix import radicals  # noqa: E402
 
 SCHEMA = "matrix"
 EPOCH = datetime(2027, 1, 4, 9, 0, tzinfo=timezone.utc)

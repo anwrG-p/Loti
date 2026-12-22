@@ -20,10 +20,10 @@ counted, never served:
 
 Accepted variants get `source: "llm"` (the pool Entry and the session recipe; the payload envelope
 itself is unchanged, the frontend contract has no such field) and a content-hash task_id,
-`{schema}-llm-{sha256(params)[:16]}`: at most 36 characters, the BE-03 pattern, equal content gives
-an equal id and different content never shares one. The `llm` segment can never collide with a
+`{schema}-llm-{template}-{sha256(params)[:16]}`: the BE-03 pattern, equal content from one template
+(prompt and model, template_id) gives an equal id and different content never shares one. The `llm` segment can never collide with a
 procedural id (`{schema}-{seed}-...`, the seed is digits), and the `{schema}-` prefix keeps
-cache_dispatcher.schema_of() working, so trials on LLM variants step the staircase like any other.
+cache_dispatcher.schema_of() working, so trials on an accepted template's variants step the staircase like any other.
 Each accepted variant is also written to a content-addressed archive (LLM_VARIANT_DIR), so a
 session replay after a restart serves the same bytes: an LLM variant cannot be rebuilt from a seed.
 
@@ -72,7 +72,7 @@ from ai_coach.llm_openrouter import OpenRouterRunner
 from ai_coach.safety_guardrails import BANNED_RULES, lint_text
 
 from .bloom import DAY_S, TTL_DAYS
-from .cache_dispatcher import ARCHETYPE_OPTIONS, LLM_SOURCE, NEUTRAL, Dispatcher, Entry, theta_level
+from .cache_dispatcher import ARCHETYPE_OPTIONS, LLM_SOURCE, NEUTRAL, Dispatcher, Entry, task_template, template_lists, theta_level
 from .generators import DIMENSION_OF, TASK_ID_RE, generate, schema_problems, validate_payload
 from .generators._common import canonical_json
 from .generators.relational import BLOCKED as RELATIONAL_BLOCKED
@@ -134,10 +134,10 @@ def pool_config(environ: Mapping[str, str] | None = None) -> tuple[float, int] |
 # --- ids, archive, budget --------------------------------------------------------------------------
 
 
-def variant_id(schema_type: str, params: dict) -> tuple[str, int]:
-    """(task_id, surface_seed) from the content: `{schema}-llm-{16 hex}`, at most 36 characters."""
+def variant_id(schema_type: str, params: dict, template: str) -> tuple[str, int]:
+    """(task_id, surface_seed) from the content: `{schema}-llm-{template}-{16 hex}`."""
     digest = hashlib.sha256(f"{schema_type}|{canonical_json(params)}".encode()).hexdigest()
-    task_id = f"{schema_type}-{LLM_SOURCE}-{digest[:16]}"
+    task_id = f"{schema_type}-{LLM_SOURCE}-{template}-{digest[:16]}"
     assert TASK_ID_RE.match(task_id)
     return task_id, int(digest[16:24], 16)  # surface_seed in [0, 2**32), like a procedural seed
 
@@ -165,7 +165,8 @@ class VariantArchive:
         path = self._path(payload["task_id"])
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({**record, "payload": payload}, allow_nan=False), encoding="utf-8")
+        key = task_template(payload["task_id"])
+        tmp.write_text(json.dumps({**record, "template": key.split(":")[1] if key else None, "payload": payload}, allow_nan=False), encoding="utf-8")
         os.replace(tmp, path)
 
     def get(self, task_id: str) -> bytes | None:
@@ -174,7 +175,10 @@ class VariantArchive:
         try:
             doc = json.loads(self._path(task_id).read_text(encoding="utf-8"))
             payload = doc["payload"]
-            if variant_id(payload["schema_type"], payload["params"])[0] != task_id or payload["task_id"] != task_id:
+            key = task_template(task_id)
+            if key is None or key.split(":")[1] != doc.get("template"):
+                return None
+            if variant_id(payload["schema_type"], payload["params"], doc["template"])[0] != task_id or payload["task_id"] != task_id:
                 return None
             if content_problems(payload["schema_type"], payload["params"]):
                 return None
@@ -529,8 +533,16 @@ def rename_terms(params: dict) -> dict:
     return out
 
 
-def _envelope(schema_type: str, params: dict) -> dict:
-    task_id, surface_seed = variant_id(schema_type, params)
+def template_id(schema_type: str, model: str) -> str:
+    level = 0.5
+    count = VARIANTS_PER_CALL[schema_type]
+    prompt = build_prompt(schema_type, reference(NEUTRAL, schema_type, level), level, count)
+    identity = canonical_json([model, response_schema(schema_type, count), prompt])
+    return hashlib.sha256(identity.encode()).hexdigest()[:6]
+
+
+def _envelope(schema_type: str, params: dict, template: str) -> dict:
+    task_id, surface_seed = variant_id(schema_type, params, template)
     return {
         "task_id": task_id,
         "dimension": DIMENSION_OF[schema_type],
@@ -540,11 +552,11 @@ def _envelope(schema_type: str, params: dict) -> dict:
     }
 
 
-def check_variant(schema_type: str, params: Any, ref: dict) -> tuple[dict | None, str | None, list[str]]:
+def check_variant(schema_type: str, params: Any, ref: dict, template: str) -> tuple[dict | None, str | None, list[str]]:
     """(payload, None, []) for a servable variant, else (None, reason, problems)."""
     if not isinstance(params, dict):
         return None, "schema", ["a variant is not an object"]
-    payload = _envelope(schema_type, params)
+    payload = _envelope(schema_type, params, template)
     problems = validate_payload(payload)  # served schema only, then the solvers
     if problems:
         return None, "schema" if schema_problems(payload) else "solver", problems
@@ -552,7 +564,7 @@ def check_variant(schema_type: str, params: Any, ref: dict) -> tuple[dict | None
         # No word the LLM wrote is shown: the terms are procedural tokens from here on, and the id
         # is the hash of what is served.
         params = rename_terms(params)
-        payload = _envelope(schema_type, params)
+        payload = _envelope(schema_type, params, template)
         problems = validate_payload(payload)
         if problems:  # a renaming bug, never the LLM's: still never served
             return None, "solver", problems
@@ -588,6 +600,7 @@ class LlmPoolWorker:
         self.budget = Budget(self.archive.directory, daily_cap)
         self.clock = clock
         self.schemas = tuple(s for s in schemas if s in SCHEMAS)
+        self.templates = {s: template_id(s, runner.model) for s in self.schemas}
         self.per_pool = per_pool
         self.stats: Counter = Counter()
         self._next_call = 0.0
@@ -621,10 +634,12 @@ class LlmPoolWorker:
         """The pool, among those in use, holding the fewest LLM variants (and fewer than per_pool)."""
         stock = d.pool_stock()
         now = self.clock()
+        rejected = template_lists()[1]
         wanted = [
             (llm, key)
             for key, (_, llm) in stock.items()
-            if key[1] in self.schemas and llm < self.per_pool and now >= self._cool.get(key, (0.0, 0))[0]
+            if key[1] in self.templates and f"{key[1]}:{self.templates[key[1]]}" not in rejected
+            and llm < self.per_pool and now >= self._cool.get(key, (0.0, 0))[0]
         ]
         return min(wanted)[1] if wanted else None
 
@@ -690,7 +705,7 @@ class LlmPoolWorker:
             return "ok"
         entries = []
         for params in variants:
-            payload, reason, _ = check_variant(schema_type, params, ref)
+            payload, reason, _ = check_variant(schema_type, params, ref, self.templates[schema_type])
             if payload is None:
                 self._reject(reason)
                 continue

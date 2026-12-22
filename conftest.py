@@ -24,13 +24,17 @@ def _isolated_task_registry(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("LLM_VARIANT_DIR", str(tmp_path_factory.mktemp("llm_variants")))
     try:
         from dynamic_cache import api
+        from dynamic_cache.cache_dispatcher import template_lists
     except ImportError:  # a checkout without the server: nothing to isolate
         yield
         return
+    monkeypatch.setenv("TEMPLATE_LIST_PATH", str(registry / "templates.json"))
+    template_lists.cache_clear()
     dispatcher = api.make_dispatcher(registry_dir=lambda: registry, background=False)
     previous = api.set_dispatcher(dispatcher)
     api.limiter.reset()
     yield
+    template_lists.cache_clear()
     api.set_dispatcher(previous)
     dispatcher.close()
 

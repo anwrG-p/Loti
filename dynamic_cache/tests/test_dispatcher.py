@@ -285,10 +285,10 @@ def test_the_rule_steps_only_on_trials_it_has_not_counted(make, tmp_path):
 
 
 def llm_events(schema: str, errors: list[bool], session: str = "llm1"):
-    return [line.replace(f"{schema}-7-abcdef0123", f"{schema}-llm-0123456789abcdef") for line in events(schema, errors, session)]
+    return [line.replace(f"{schema}-7-abcdef0123", f"{schema}-llm-ab12cd-0123456789abcdef") for line in events(schema, errors, session)]
 
 
-def test_llm_trials_never_move_the_staircase(make, tmp_path):
+def test_llm_variant_excluded_from_theta_until_accepted(make, tmp_path):
     """LLM variants carry zero weight on ability until a calibration gate admits them."""
     later = "2026-10-31T11:00:00+00:00"
     source = telemetry(tmp_path, llm_events("matrix", [True] * 10))
@@ -305,6 +305,17 @@ def test_llm_trials_never_move_the_staircase(make, tmp_path):
     one_step = cd.rule_step(d.difficulty_rule, start, accuracy=0.0)
     assert d._users["u1"].schemas["matrix"]["theta"] == pytest.approx(one_step) and one_step < start
     assert cd.trials_by_schema(llm_events("matrix", [True] * 5)) == {}
+    cd.template_list_path().write_text('{"accepted": ["matrix:ab12cd"], "rejected": []}', encoding="utf-8")
+    after_restart = llm_events("matrix", [True] * 10, "llm3")
+    assert cd.trials_by_schema(after_restart) == {}  # cached until restart
+    cd.template_lists.cache_clear()
+    after_restart = [line.replace("2026-10-31T10:00:00+00:00", "2026-10-31T12:00:00+00:00")
+                     for line in after_restart]
+    telemetry(tmp_path, after_restart)
+    d.next_task("u1", schema_type="matrix")
+    second_step = cd.rule_step(d.difficulty_rule, one_step, accuracy=0.0)
+    assert d._users["u1"].schemas["matrix"]["theta"] == pytest.approx(second_step)
+    assert not cd.scored("matrix-llm-0123456789abcdef")
 
 
 def test_perfect_play_walks_up_to_harder_levels_and_stays_bounded(make, tmp_path):
@@ -1426,7 +1437,7 @@ def test_the_llm_id_format_is_excluded_by_both_scoring_paths():
     from brain_twin_jepa.features import task_scores
     from dynamic_cache.llm_worker import variant_id
 
-    task_id, _ = variant_id("matrix", {"cells": [], "options": [], "answer": 0})
+    task_id, _ = variant_id("matrix", {"cells": [], "options": [], "answer": 0}, "ab12cd")
     assert not cd.scored(task_id)
     rows = [
         {"task_id": task_id, "trial_index": i, "dimension": "pattern_induction", "error_flag": i % 2 == 0, "response_time_ms": 700, "trial_meta": {}}
