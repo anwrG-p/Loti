@@ -1,6 +1,7 @@
-% DRAFT. F1 (exploratory) numbers come from code dde9186, seed 20261222; F2 waits for the pre-registration.
+% DRAFT. F1 (exploratory) numbers come from code 03c751c (progress and first recovery run: dde9186), seed 20261222; F2 waits for the pre-registration.
 %   python -m sim.gate_study --reps 1000 --users 60 --seed 20261222 --out results/paper/gate-f1
 %   python -m sim.recovery --reps 500 --users 60 --trials 120 --seed 20261222 --out results/paper/recovery-f1
+%   (the same with --redraw --out results/paper/recovery-f1-redraw)
 %   python -m sim.run --config sim/configs/progress.json --seed 20261222 --out results/paper/progress-f1
 %   python -m sim.analysis results/paper/progress-f1/trials.csv
 \documentclass[conference]{IEEEtran}
@@ -13,7 +14,7 @@
 \maketitle
 
 \begin{abstract}
-A large language model (LLM) can add variety to adaptive training tasks, but each variant it writes is new, so its difficulty is unknown when it is served. If answers to variants of the wrong difficulty count, they move the controller that chooses the next task. We describe a gate for this problem, built into Loti, a cognitive-training application. Variants from an unproven template are served but carry no weight. Each one is paired with an ordinary, rule-generated item of the same structure, answered by the same learner in random order. The template starts to count only after a group-sequential equivalence test shows that the two kinds of item are about equally hard. We tested the gate in simulation, with simulated learners and planted difficulty shifts, inside the application's real task dispatcher. On the response model used for development, the gate accepted 97.1\% of equivalent templates, 4.8\% and 5.0\% of templates shifted to the edge of the margin ($\pm0.43$ logits), and at most 0.1\% of templates shifted by $\pm0.64$ logits (1{,}000 runs each). \pending{Result on the held-out response model.} Without the gate, variants 0.43 logits too easy raised the level served by 0.078 on a 0--1 scale. No person took part and no LLM-written text was tested: the results describe the gate, not the quality of LLM output.
+A large language model (LLM) can add variety to adaptive training tasks, but each variant it writes is new, so its difficulty is unknown when it is served. If answers to variants of the wrong difficulty count, they move the controller that chooses the next task. We describe a gate for this problem, built into Loti, a cognitive-training application. Variants from an unproven template are served but carry no weight. Each one is paired with an ordinary, rule-generated item of the same structure, answered by the same learner in random order. The template starts to count only after a group-sequential equivalence test shows that the two kinds of item are about equally hard. We tested the gate in simulation, with simulated learners and planted difficulty shifts, inside the application's real task dispatcher. On the response model used for development, the gate accepted 97.1\% of equivalent templates, 4.8\% and 5.0\% of templates shifted to the edge of the margin ($\pm0.43$ logits), and at most 0.1\% of templates shifted by $\pm0.64$ logits (1{,}000 runs each). \pending{Result on the held-out response model.} Without the gate, variants at the easy edge of the margin raised the level served by 0.086 on a 0--1 scale. No person took part and no LLM-written text was tested: the results describe the gate, not the quality of LLM output.
 \end{abstract}
 
 \section{Introduction}
@@ -88,7 +89,7 @@ Table~\ref{tab:gate} gives the results. On F1, acceptance at the edge of the mar
 Acceptance depends on where learners are on the scale. Each learner gave about 30 answers in these runs, and accuracy on the ordinary items was 60\%, far below the 85\% target. Answers carry most information near 50\%. In earlier calculations with learners near 75--85\% correct, the gate accepted only 64--81\% of equivalent templates. A deployment with settled learners should expect the lower figures.
 
 \subsection{What happens without the gate}
-We let variants with an item shift of $+0.43$ count from the start and compared the level served in the last quarter of 240 trials, in one run of 60 learners. The mean level was 0.445, against 0.367 with ordinary items only: a difference of 0.078 (95\% CI 0.062 to 0.094). Against variants with no shift, the difference was 0.074 (0.058 to 0.089), so nearly all of it comes from the shift itself. Learners are thus moved to harder levels than their ability supports, by slightly less than one 0.1 step.
+We let variants at the easy edge of the margin (item shift $+0.52$, marginal shift $+0.43$) count from the start and compared the level served in the last quarter of 240 trials, in one run of 60 learners. The mean level was 0.454, against 0.367 with ordinary items only: a difference of 0.086 (95\% CI 0.069 to 0.104). Against variants with no shift, the difference was 0.082 (0.065 to 0.099), so nearly all of it comes from the shift itself. Learners are thus moved to harder levels than their ability supports, by slightly less than one 0.1 step.
 
 \subsection{Recovery of feature effects}
 \begin{table}[t]
@@ -106,7 +107,7 @@ Six options & 0.4 & 0.439 & 0.088 & 0.095 & 94.4\%\\
 \end{tabular}
 \end{table}
 
-As a check on the simulated data, we fitted the LLTM to 60 stationary learners with 120 answers each, served by the staircase. All 500 fits succeeded and the effects came out in the right order, but they were too large by 4--10\% (Table~\ref{tab:recovery}). For the largest effect, the 95\% intervals covered the true value in only 80.6\% of runs. The standard errors themselves are about right, so the shortfall comes from the bias. Estimating one ability per learner is known to inflate effects. Adaptive selection may add to this, but we did not separate the two. The gate is unaffected because it compares paired answers and uses no LLTM estimate, but difficulties fitted this way from adaptive data should not be taken as unbiased.
+As a check on the simulated data, we fitted the LLTM to 60 stationary learners with 120 answers each, served by the staircase. All 500 fits succeeded and the effects came out in the right order, but they were too large by 4--10\% (Table~\ref{tab:recovery}). For the largest effect, the 95\% intervals covered the true value in only 80.6\% of runs. The standard errors themselves are about right, so the shortfall comes from the bias. To find its source, we refitted the same items after redrawing every answer from its true probability, so that no answer had influenced which items were served. The bias on the largest effect fell from 0.102 to 0.010, and coverage was 94\% for all three effects. Almost all of the bias therefore comes from adaptive selection: the answers used to estimate ability also chose the items. The gate is unaffected because it compares paired answers and uses no LLTM estimate, but difficulties fitted this way from adaptive data should not be taken as unbiased.
 
 \subsection{Progress under a staircase}
 \begin{figure}[t]
