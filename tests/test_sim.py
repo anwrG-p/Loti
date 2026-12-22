@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -10,12 +11,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dynamic_cache.cache_dispatcher import START_THETA, TelemetryTrials, Trial
+from dynamic_cache.cache_dispatcher import START_THETA, TelemetryTrials, Trial, scored
 from dynamic_cache.generators import generate
 from sim import families
 from sim.analysis import summarize
 from sim.closed_loop import PROBE_LEVEL, Config, TrialLog, run
 from sim.families import f1, f2
+from sim.gate_study import complete_pairs, replicate
 from sim.learners import PRESETS, Learner, make_learner
 from dynamic_cache.generators.matrix import radicals
 from sim.run import pip_freeze
@@ -258,3 +260,47 @@ def test_probes_do_not_change_the_served_trajectory():
     cfg = dict(users_per_preset=2, trials=60, presets=("learning",))
     served = [r for r in run(Config(**cfg, probe_every=10), seed=3) if not r["probe"]]
     assert served == run(Config(**cfg), seed=3)
+
+
+# --- variants and the gate study ---------------------------------------------------------------------
+
+
+def test_variants_are_served_in_matched_pairs_and_never_reach_the_trial_log():
+    log = TrialLog()
+    rows = run(Config(users_per_preset=1, trials=80, presets=("stationary",), variant_shift=0.0), seed=2, log=log)
+    pairs = complete_pairs(rows)
+    assert len(pairs) > 20 and sum(r["variant"] for r in rows) >= len(pairs)
+    for variant, control in pairs:
+        assert variant["variant"] == 1 and control["variant"] == 0
+        assert all(variant[k] == control[k] for k in ("served_level", "n_vary", "n_dist", "n_options", "p_true"))
+    seen = {t.marker.split("|")[2] for trials in log.rows.values() for t in trials}
+    assert seen == {r["task_id"] for r in rows if not r["variant"]}
+
+
+def test_scored_variants_move_the_staircase_with_no_pairs_and_the_list_is_restored(monkeypatch, tmp_path):
+    monkeypatch.setenv("TEMPLATE_LIST_PATH", str(tmp_path / "mine.json"))
+    log = TrialLog()
+    cfg = Config(users_per_preset=1, trials=40, presets=("stationary",), variant_shift=0.0, variant_scored=True)
+    rows = run(cfg, seed=2, log=log)
+    assert sum(r["variant"] for r in rows) > 30 and not any(r["pair"] for r in rows)
+    assert len(log.rows["stationary-0"]) == 40
+    assert os.environ["TEMPLATE_LIST_PATH"] == str(tmp_path / "mine.json")
+    assert not scored("matrix-llm-000000-0123456789abcdef")
+
+
+def test_without_a_shift_there_are_no_variants_and_easier_variants_are_answered_better():
+    cfg = dict(users_per_preset=3, trials=60, presets=("stationary",))
+    plain = run(Config(**cfg), seed=3)
+    assert plain == run(Config(**cfg, variant_scored=True), seed=3)  # no shift: the flag does nothing
+    assert not any(r["variant"] or r["pair"] for r in plain)
+    pairs = complete_pairs(run(Config(**cfg, variant_shift=3.0), seed=3))
+    assert sum(v["correct"] for v, _ in pairs) > sum(c["correct"] for _, c in pairs)
+
+
+def test_the_gate_study_measures_no_shift_and_rejects_a_large_one():
+    same, easier = replicate(0.0, 48, seed=1, looks=(200,)), replicate(3.0, 48, seed=1, looks=(200,))
+    # 200 pairs are too few to accept reliably, so no decision is asserted at zero shift
+    assert same["pairs"] == 200 and same["p_variant"] == pytest.approx(same["p_control"], abs=0.01)  # learners improve within a pair
+    assert same["decision"] in ("accept", "reject") and abs(same["delta"]) < easier["delta"]
+    assert easier["decision"] == "reject" and easier["delta"] > 0.43
+    assert easier["p_variant"] > easier["p_control"]

@@ -58,7 +58,18 @@ trials). A signal is **flat** if its CI lies inside the band, **changing** if th
 it, and **inconclusive** otherwise or with fewer than 20 users. The
 flatline finding is a reported outcome, never a test that must pass.
 
-## Phase 2 will add
+## Variants and the gate study
 
-Template identity on every response (source, template version), LLM variants injected through
-`Dispatcher.offer()`, the LLTM fit, Elo and parallel Elo on cells, and the equivalence gate.
+With `variant_shift` set, the simulator offers AI-style matrix variants through the real
+`Dispatcher.offer()`, one in every pool in use that holds none, so nearly every new serve is a variant.
+A variant is a generated item with the level's typical radicals and one fake template id. Its success
+logit is that of its radicals plus `variant_shift` (positive: easier). Until the template is accepted
+the Dispatcher pairs each variant with a matched ordinary item, and the variant's answer does not move
+the staircase. `variant_scored` puts the template on the accepted list instead: no pairs, and variants
+move the staircase. Rows carry `variant` (0/1) and `pair` (the variant's task id, or empty).
+
+`python -m sim.gate_study` replays the gate (`calib/gate.py`, zeros for ability and difficulty as
+`dynamic_cache/gate_cli.py` does) on the first 600 complete pairs of each replicate, in the order
+completed with the learners running side by side, at item shifts -0.525, 0 and +0.525. The margin is on
+the marginal shift (between the arms' overall accuracies), which the study reports next to the item
+shift: 0.525 is about 0.43 once averaged over these learners, so acceptance there is false acceptance. Its learners answer only about 30 trials each, so most are still far from their 85% level.
