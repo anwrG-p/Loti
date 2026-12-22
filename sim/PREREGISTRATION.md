@@ -1,7 +1,8 @@
-# Pre-registration (draft): a calibration gate for AI-written task variants
+# Pre-registration: a calibration gate for AI-written task variants
 
-Status: DRAFT, not filed. The held-out response family F2 cannot run until this page is filed and its
-address is added on a line of its own, as `sim/families/__init__.py` describes.
+Code: https://github.com/anwrG-p/Loti at commit `c5b4123b6b6fa20ddadc77c6032000907e8f26c6`.
+The simulator refuses to run the held-out response family F2 until this page is registered and its address
+is added to the copy in the repository, on a line of its own (see `sim/families/__init__.py`).
 
 This is a simulation study. No person takes part, and no AI-written text is tested: a "variant" here is
 a generated matrix item with a planted difficulty shift.
@@ -80,7 +81,8 @@ signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
 
 ## Rules
 
-- The gate, the dispatcher, the study code, the learners and both families are frozen at the commit named when filing.
+- The gate, the dispatcher, the study code, the learners and both families are frozen at the commit
+  named at the top of this page.
 - One F2 run, repeated only if it crashes, with the same command and seed. Calibration and evaluation
   seeds are separate branches of the root seed 20270101; the served-level runs use the root seed itself:
   `python -m sim.gate_study --family f2 --reps 1000 --calibration-reps 40 --users 60 --seed 20270101 --out results/paper/gate-f2`
@@ -95,8 +97,3 @@ signs. The gate "works on the held-out family" only if H1, H2 and H3 all hold.
 - Each learner gives about 30 answers in a gate run, so most are still far from their 85% level.
 - One exercise type (matrix), one template at a time, and learners who never quit.
 - Two response families, both written by the authors.
-
-## Before filing
-
-1. The study code is reviewed and merged, and its commit is written here: `______`.
-2. The author reads and agrees with every line.
