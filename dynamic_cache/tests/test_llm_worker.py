@@ -246,6 +246,18 @@ def test_a_wrong_matrix_answer_is_caught_by_the_solver(setup):
     assert worker.stats["rejected_solver"] == 1 and worker.stats["offered"] == 5
 
 
+def test_a_blank_in_the_wrong_cell_is_rejected_without_losing_the_batch(setup):
+    variants = [params("matrix", 0.5, s) for s in range(1, 7)]
+    moved = next(p for s in itertools.count(7) if (p := params("matrix", 0.5, s))["cells"][0] in p["options"])
+    first = moved["cells"][0]
+    moved["cells"] = [None, *moved["cells"][1:8], moved["options"][moved["answer"]]]
+    moved["answer"] = moved["options"].index(first)  # still one correct answer, so the solver passes it
+    variants[0] = moved
+    d, worker, _ = setup(reply(variants), schema="matrix")
+    worker.run_once()
+    assert worker.stats["rejected_shape"] == 1 and worker.stats["offered"] == 5
+
+
 def test_a_variant_of_the_wrong_shape_is_rejected(setup):
     short = params("stroop", 0.5, 1)
     short["trials"] = short["trials"][:20]  # valid Stroop, but not the level's 96 trials

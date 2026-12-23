@@ -95,8 +95,8 @@ def build(rng: random.Random, theta: float, n_options: int | None = None) -> dic
 
 def radicals(payload: dict) -> dict[str, int]:
     params = payload["params"]
-    cells = list(params["cells"])
-    cells[8] = params["options"][params["answer"]]  # the missing cell is the answer
+    # the missing cell is the answer; an LLM may blank the wrong cell, which the shape check rejects
+    cells = [params["options"][params["answer"]] if c is None else c for c in params["cells"]]
     n_vary = n_dist = 0
     for attr in ATTRS:
         grid = [[cells[3 * r + c][attr] for c in range(3)] for r in range(3)]
