@@ -395,3 +395,28 @@ def test_analysis_writes_user_weighted_curves(tmp_path):
         assert float(first[signal]) == pytest.approx(mean)
         assert float(first[f"{signal}_se"]) == pytest.approx(se)
     assert float(second["accuracy"]) == 1 and second["accuracy_se"] == second["probe_accuracy"] == ""
+
+
+def test_llm_matrix_counts_every_requested_puzzle_once():
+    from dynamic_cache.cache_dispatcher import NEUTRAL
+    from dynamic_cache.llm_worker import reference
+    from sim import llm_matrix
+
+    ref = reference(NEUTRAL, "matrix", 0.5)
+    want = radicals(ref)
+    good = next(p for s in range(1000, 2000) if radicals(p := generate("matrix", 0.5, s)) == want)["params"]
+    other = next(p for s in range(1000, 2000) if radicals(p := generate("matrix", 0.5, s))["n_dist"] != want["n_dist"])["params"]
+    wrong = {**good, "answer": (good["answer"] + 1) % len(good["options"])}
+    replies = [
+        {"call": 0, "level": 0.5, "result": json.dumps({"variants": [good, wrong, other, good, ref["params"]]})},
+        {"call": 1, "level": 0.5, "result": "sorry"},
+    ]
+    rows, summary = llm_matrix.analyse(replies)
+    assert [r["outcome"] for r in rows] == ["accepted", "solver", "shape", "duplicate", "duplicate", "missing"] + ["parse"] * 6
+    assert [r["features_match"] for r in rows[:5]] == [1, "", 0, 1, 1]
+    assert summary[0]["requested"] == 12 and summary[0]["accepted"] == 1 and summary[0]["feature_match"] == 0.75
+    # the blank may be in any cell, and a level with nothing solvable has no share
+    cells = llm_matrix.solved({"params": good})
+    moved = {"cells": [None, *cells[1:]], "options": [cells[0]], "answer": 0}
+    assert llm_matrix.grid({"params": moved}) == llm_matrix.grid({"params": good})
+    assert all(math.isnan(x) for x in llm_matrix.match_ci(rows[6:]))
