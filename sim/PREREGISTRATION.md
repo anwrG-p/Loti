@@ -1,5 +1,7 @@
 # Pre-registration: a calibration gate for AI-written task variants
 
+Filed: https://osf.io/f2y7z
+
 Code: https://github.com/anwrG-p/Loti at commit `c5b4123b6b6fa20ddadc77c6032000907e8f26c6`.
 The simulator refuses to run the held-out response family F2 until this page is registered and its address
 is added to the copy in the repository, on a line of its own (see `sim/families/__init__.py`).
